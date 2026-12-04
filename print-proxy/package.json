@@ -1,0 +1,22 @@
+{
+  "name": "restaurante-print-proxy",
+  "version": "1.0.0",
+  "description": "Local WebSocket proxy for silent thermal printing via TCP 9100",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "escpos": "^3.0.0-alpha.6",
+    "escpos-network": "^3.0.0-alpha.5",
+    "jsdom": "^29.1.1",
+    "printer": "^0.4.0",
+    "usb": "^3.3.1",
+    "ws": "^8.16.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
