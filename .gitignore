@@ -33,3 +33,4 @@ dist-ssr
 /*.cjs
 /test*
 /.kilo
+.kilo/kilo.jsonc
