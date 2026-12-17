@@ -7,7 +7,7 @@ import CancelOrderModal from '../components/CancelOrderModal';
 import QuickChargeModal from '../components/QuickChargeModal';
 import OrderConfirmationModal from '../components/OrderConfirmationModal';
 import PrintOptionsModal from '../components/PrintOptionsModal';
-import { Plus, User, Clock, Utensils, CheckCircle, CreditCard, History, ChevronDown, Printer } from 'lucide-react';
+import { Plus, User, Clock, Utensils, CheckCircle, CreditCard, History, ChevronDown, Printer, Trash2, Pencil, DollarSign } from 'lucide-react';
 
 function OrderCard({ order, onEdit, onCancel, onCharge, onPrint, hasPreparation }) {
   const [expanded, setExpanded] = useState(false);
@@ -54,47 +54,31 @@ function OrderCard({ order, onEdit, onCancel, onCharge, onPrint, hasPreparation 
             mesero: {order.waiterName || 'Staff'}
           </div>
         </div>
+        <div style={{ 
+          fontSize: '1.1rem', 
+          fontWeight: 700, 
+          color: 'var(--success)',
+          whiteSpace: 'nowrap',
+          marginRight: '12px'
+        }}>
+          ${totalOrder.toFixed(2)}
+        </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-          <div style={{ 
-            fontSize: '1.1rem', 
-            fontWeight: 700, 
-            color: 'var(--success)',
-            whiteSpace: 'nowrap',
-            marginRight: '12px'
-          }}>
-            ${totalOrder.toFixed(2)}
-          </div>
-          <div style={{ 
-            fontSize: '0.75rem', 
-            color: 'var(--text-muted)',
-            whiteSpace: 'nowrap',
-            marginRight: '12px'
-          }}>
-            {order.items.length} items
-          </div>
-          {/* Botones de acción en header: Cancelar, Editar, Cobrar */}
           <button 
-            className="btn btn-danger" 
+            className="btn btn-outline" 
             style={{ padding: '6px 10px', fontSize: '0.7rem', whiteSpace: 'nowrap' }} 
-            onClick={(e) => { e.stopPropagation(); onCancel(order); }} 
-            disabled={hasPreparation} 
-            title={hasPreparation ? 'No se puede cancelar una orden en preparación o finalizada' : 'Cancelar orden'}
+            onClick={(e) => { e.stopPropagation(); onCharge(order); }}
+            title="Cobrar"
           >
-            Cancelar
+            <DollarSign size={14} />
           </button>
           <button 
             className="btn btn-outline" 
             style={{ padding: '6px 10px', fontSize: '0.7rem', whiteSpace: 'nowrap' }} 
             onClick={(e) => { e.stopPropagation(); onEdit(order); }}
+            title="Editar"
           >
-            Editar
-          </button>
-          <button 
-            className="btn btn-success" 
-            style={{ padding: '6px 10px', fontSize: '0.7rem', whiteSpace: 'nowrap' }} 
-            onClick={(e) => { e.stopPropagation(); onCharge(order); }}
-          >
-            Cobrar
+            <Pencil size={14} />
           </button>
           <button 
             className="btn btn-outline" 
@@ -176,6 +160,30 @@ function OrderCard({ order, onEdit, onCancel, onCharge, onPrint, hasPreparation 
                 </li>
               ))}
             </ul>
+
+            {/* Pie: recuento de productos a la izquierda, Cancelar a la derecha */}
+            <div style={{ 
+              display: 'flex', 
+              justifyContent: 'space-between', 
+              alignItems: 'center',
+              marginTop: '10px',
+              paddingTop: '10px',
+              borderTop: '1px solid var(--border)',
+              gap: '12px'
+            }}>
+              <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+                {order.items.length} producto{order.items.length !== 1 ? 's' : ''}
+              </span>
+              <button 
+                className="btn btn-danger" 
+                style={{ padding: '6px 10px', fontSize: '0.75rem', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '6px' }} 
+                onClick={(e) => { e.stopPropagation(); onCancel(order); }} 
+                disabled={hasPreparation} 
+                title={hasPreparation ? 'No se puede cancelar una orden en preparación o finalizada' : 'Cancelar orden'}
+              >
+                <Trash2 size={14} /> Cancelar
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -191,7 +199,7 @@ export default function Mesero() {
   const [chargingOrder, setChargingOrder] = useState(null);
   const [cancellingOrder, setCancellingOrder] = useState(null);
   const [confirmingOrder, setConfirmingOrder] = useState(null);
-  const [initialItems, setInitialItems] = useState(null);
+  const [changedItemsByStation, setChangedItemsByStation] = useState({ kitchen: [], bar: [] });
   const [showQuickCharge, setShowQuickCharge] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showHistory, setShowHistory] = useState(false);
@@ -232,9 +240,9 @@ export default function Mesero() {
     }
   };
 
-  const handleSaveOrder = async (savedOrder, initialItemsParam) => {
-    console.log('[Mesero] handleSaveOrder called with:', savedOrder);
-    setInitialItems(initialItemsParam);
+  const handleSaveOrder = async (savedOrder, changedItemsByStationParam) => {
+    console.log('[Mesero] handleSaveOrder called with:', savedOrder, 'changedItemsByStation:', changedItemsByStationParam);
+    setChangedItemsByStation(changedItemsByStationParam || { kitchen: [], bar: [] });
     setConfirmingOrder(savedOrder);
   };
 
@@ -286,8 +294,8 @@ export default function Mesero() {
         {confirmingOrder && (
           <OrderConfirmationModal
             order={confirmingOrder}
-            initialItems={initialItems}
-            onClose={() => { setConfirmingOrder(null); setInitialItems(null); }}
+            changedItemsByStation={changedItemsByStation}
+            onClose={() => { setConfirmingOrder(null); setChangedItemsByStation({ kitchen: [], bar: [] }); }}
             onConfirmed={handleConfirmed}
           />
         )}

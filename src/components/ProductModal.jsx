@@ -141,7 +141,7 @@ export default function ProductModal({ product, onClose, onSaved }) {
 
   const addChoice = (gid) =>
     setOptionGroups(prev => prev.map(g => g.id === gid
-      ? { ...g, choices: [...g.choices, { id: `ch-${Date.now()}`, label: '', default: false }] }
+      ? { ...g, choices: [...g.choices, { id: `ch-${Date.now()}`, label: '', default: false, priceType: 'none', priceExtra: 0, single_priceExtra: 0, order_priceExtra: 0 }] }
       : g));
 
   const updateChoice = (gid, cid, patch) =>
@@ -383,17 +383,33 @@ export default function ProductModal({ product, onClose, onSaved }) {
                 </label>
 
                 {group.choices.map(choice => (
-                  <div key={choice.id} style={{ display: 'flex', gap: '6px', alignItems: 'center', marginBottom: '6px' }}>
-                    <input
-                      type={group.type === 'single' ? 'radio' : 'checkbox'}
-                      name={`default-${group.id}`}
-                      checked={choice.default}
-                      onChange={() => setDefaultChoice(group.id, choice.id)}
-                      title="Selección por defecto"
-                      style={{ accentColor: 'var(--primary)' }}
-                    />
-                    <input className="input-base" style={{ flex: 1, fontSize: '0.8rem' }} value={choice.label} onChange={(e) => updateChoice(group.id, choice.id, { label: e.target.value })} placeholder="Texto de la opción" />
-                    <button type="button" className="btn btn-outline" style={{ padding: '4px 8px' }} title="Eliminar opción" onClick={() => removeChoice(group.id, choice.id)}><X size={14} /></button>
+                  <div key={choice.id} style={{ border: '1px solid var(--border)', borderRadius: '8px', padding: '8px', marginBottom: '6px', background: 'rgba(255,255,255,0.02)' }}>
+                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginBottom: '6px' }}>
+                      <input
+                        type={group.type === 'single' ? 'radio' : 'checkbox'}
+                        name={`default-${group.id}`}
+                        checked={choice.default}
+                        onChange={() => setDefaultChoice(group.id, choice.id)}
+                        title="Selección por defecto"
+                        style={{ accentColor: 'var(--primary)' }}
+                      />
+                      <input className="input-base" style={{ flex: 1, fontSize: '0.8rem' }} value={choice.label} onChange={(e) => updateChoice(group.id, choice.id, { label: e.target.value })} placeholder="Texto de la opción" />
+                      <button type="button" className="btn btn-outline" style={{ padding: '4px 8px' }} title="Eliminar opción" onClick={() => removeChoice(group.id, choice.id)}><X size={14} /></button>
+                    </div>
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '0.75rem', flexWrap: 'wrap' }}>
+                      <label style={{ fontSize: '0.7rem', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>Tipo de ajuste:</label>
+                      <select className="input-base" style={{ width: '130px', fontSize: '0.75rem' }} value={choice.priceType || 'none'} onChange={(e) => updateChoice(group.id, choice.id, { priceType: e.target.value })}>
+                        <option value="none">Ninguno</option>
+                        <option value="fixed">Fijo (+$)</option>
+                        <option value="percentage">Porcentaje (+%%)</option>
+                        <option value="discount-fixed">Descuento fijo (-$)</option>
+                        <option value="discount-percentage">Descuento %%% (-%%)</option>
+                      </select>
+                      <label style={{ fontSize: '0.7rem', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>Extra Individual:</label>
+                      <input className="input-base" type="number" step="0.01" style={{ width: '90px', fontSize: '0.75rem' }} value={choice.single_priceExtra ?? choice.priceExtra ?? 0} onChange={(e) => updateChoice(group.id, choice.id, { single_priceExtra: Number(e.target.value) || 0 })} placeholder="0.00" />
+                      <label style={{ fontSize: '0.7rem', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>Extra Orden:</label>
+                      <input className="input-base" type="number" step="0.01" style={{ width: '90px', fontSize: '0.75rem' }} value={choice.order_priceExtra ?? choice.priceExtra ?? 0} onChange={(e) => updateChoice(group.id, choice.id, { order_priceExtra: Number(e.target.value) || 0 })} placeholder="0.00" />
+                    </div>
                   </div>
                 ))}
                 <button type="button" className="btn btn-outline" style={{ padding: '4px 10px', fontSize: '0.75rem', marginTop: '4px' }} onClick={() => addChoice(group.id)}>

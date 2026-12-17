@@ -230,7 +230,7 @@ function buildStationReceiptBytes(stationReceiptData) {
   const width = 32;
   const line = '-'.repeat(width);
   const dots = '.'.repeat(width);
-  const cut = '─'.repeat(width);
+  const cut = '-'.repeat(width);
   const center = (text) => {
     const t = String(text || '').length;
     const sp = Math.max(0, Math.floor((width - t) / 2));

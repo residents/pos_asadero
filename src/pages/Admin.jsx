@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import AdminOverview from '../components/AdminOverview';
+import AdminDashboard from '../components/AdminDashboard';
 import AdminMenu from '../components/AdminMenu';
 import AdminPromotions from '../components/AdminPromotions';
 import AdminClients from '../components/AdminClients';
@@ -72,7 +72,7 @@ export default function Admin() {
       </div>
 
       {/* Renderizado condicional */}
-      {activeTab === 'overview' && <AdminOverview />}
+      {activeTab === 'overview' && <AdminDashboard />}
       {activeTab === 'menu' && <AdminMenu />}
       {activeTab === 'promotions' && <AdminPromotions />}
       {activeTab === 'clients' && <AdminClients />}

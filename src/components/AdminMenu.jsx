@@ -1,8 +1,9 @@
 import { useState, useEffect, Fragment } from 'react';
-import { getProducts, getCategories, updateProduct, createProduct, createCategory, deleteProduct, normalizeOptionGroups } from '../services/restaurantService';
+import { getProducts, getCategories, updateProduct, updateProductsOrder, createProduct, createCategory, deleteProduct, normalizeOptionGroups } from '../services/restaurantService';
 import Swal from 'sweetalert2';
-import { Plus, Search, RefreshCw, ChevronDown, ChevronRight, Download, Upload, Trash2 } from 'lucide-react';
+import { Plus, Search, RefreshCw, ChevronDown, ChevronRight, Download, Upload, Trash2, FileText, GripVertical } from 'lucide-react';
 import ProductModal from './ProductModal';
+import { openMenuPrintPreview } from '../utils/printableMenu';
 
 const CSV_HEADERS = ['Categoria', 'Nombre', 'Opciones', 'Coccion', 'Unidad', 'Cantidad individual', 'Precio individual', 'Cantidad orden', 'Precio orden', 'Descripcion', 'Descripcion corta', 'Modifiadores unicos', 'Modificadores multiples'];
 
@@ -68,7 +69,11 @@ export default function AdminMenu() {
   const [expanded, setExpanded] = useState({});
   const [modalProduct, setModalProduct] = useState(undefined);
   const [csvBusy, setCsvBusy] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [csvMsg, setCsvMsg] = useState('');
+  const [draggingId, setDraggingId] = useState(null);
+  const [dragOverId, setDragOverId] = useState(null);
+  const [savingOrder, setSavingOrder] = useState(false);
 
   const handleExportCSV = () => {
     const lines = items.map(p => {
@@ -100,6 +105,24 @@ export default function AdminMenu() {
     a.download = 'menu_productos.csv';
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleExportMenuPdf = async () => {
+    setPdfBusy(true);
+    try {
+      await openMenuPrintPreview();
+    } catch (err) {
+      console.error('Error al abrir el menú para impresión:', err);
+      await Swal.fire({
+        icon: 'error',
+        title: 'No se pudo abrir el menú',
+        text: err.message || 'Ocurrió un error al preparar el PDF.',
+        confirmButtonColor: 'var(--primary)',
+        customClass: { popup: 'swal-dark' },
+      });
+    } finally {
+      setPdfBusy(false);
+    }
   };
 
   const normHeader = (s) => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
@@ -258,6 +281,82 @@ export default function AdminMenu() {
     }
   };
 
+  const categoryKeyOf = (item) => item.category || 'sin-categoria';
+
+  // El arrastre solo opera sobre la categoría completa (sin búsqueda activa),
+  // para que el orden visible coincida con el orden persistido.
+  const canDrag = !searchTerm.trim();
+
+  const handleDragStart = (e, item) => {
+    if (!canDrag) { e.preventDefault(); return; }
+    setDraggingId(item.id);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(item.id));
+    const row = e.currentTarget.closest('tr');
+    if (row) e.dataTransfer.setDragImage(row, 16, 16);
+  };
+
+  const handleDragEnd = () => {
+    setDraggingId(null);
+    setDragOverId(null);
+  };
+
+  const handleDragOverRow = (e, item) => {
+    if (!draggingId || !canDrag || draggingId === item.id) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (dragOverId !== item.id) setDragOverId(item.id);
+  };
+
+  const handleDropOnRow = async (targetItem) => {
+    const sourceId = draggingId;
+    setDragOverId(null);
+    setDraggingId(null);
+    if (!sourceId || sourceId === targetItem.id) return;
+
+    const sourceItem = items.find(i => i.id === sourceId);
+    if (!sourceItem) return;
+    // Solo se reordena dentro de la misma categoría
+    if (categoryKeyOf(sourceItem) !== categoryKeyOf(targetItem)) return;
+
+    const catId = categoryKeyOf(sourceItem);
+    const catItems = items.filter(i => categoryKeyOf(i) === catId);
+    const from = catItems.findIndex(i => i.id === sourceId);
+    const to = catItems.findIndex(i => i.id === targetItem.id);
+    if (from < 0 || to < 0) return;
+
+    const reordered = [...catItems];
+    const [moved] = reordered.splice(from, 1);
+    reordered.splice(to, 0, moved);
+    const withOrder = reordered.map((it, i) => ({ ...it, display_order: (i + 1) * 10 }));
+    const orderedIds = withOrder.map(i => i.id);
+
+    // Optimista: la tabla refleja el nuevo orden al instante
+    setItems(prev => {
+      let idx = 0;
+      return prev.map(it => (categoryKeyOf(it) === catId ? withOrder[idx++] : it));
+    });
+
+    setSavingOrder(true);
+    try {
+      await updateProductsOrder(orderedIds);
+    } catch (err) {
+      console.error('Error al guardar orden:', err);
+      await Swal.fire({
+        icon: 'error',
+        title: 'No se pudo guardar el orden',
+        text: /display_order/.test(err.message || '')
+          ? 'Falta aplicar la migración add_products_display_order.sql en Supabase (SQL Editor) y recargar.'
+          : (err.message || 'Inténtalo de nuevo.'),
+        confirmButtonColor: 'var(--primary)',
+        customClass: { popup: 'swal-dark' },
+      });
+      loadMenu();
+    } finally {
+      setSavingOrder(false);
+    }
+  };
+
   const filteredItems = items.filter(item => {
     const matchesSearch = item.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
                           item.description?.toLowerCase().includes(searchTerm.toLowerCase());
@@ -282,6 +381,9 @@ export default function AdminMenu() {
           </p>
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button className="btn btn-outline" onClick={handleExportMenuPdf} disabled={pdfBusy || isLoading} title="Abrir menú en formato Carta para imprimir o guardar como PDF">
+            <FileText size={16} /> {pdfBusy ? 'Preparando...' : 'Exportar menú PDF'}
+          </button>
           <button className="btn btn-outline" onClick={handleExportCSV} disabled={csvBusy} title="Descargar catálogo en CSV">
             <Download size={16} /> Descargar CSV
           </button>
@@ -337,11 +439,22 @@ export default function AdminMenu() {
         </select>
       </div>
 
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px', fontSize: '0.8rem', color: 'var(--text-muted)', flexWrap: 'wrap' }}>
+        <GripVertical size={14} />
+        <span>
+          Arrastra el controlador al inicio de cada fila para reordenar dentro de su categoría.
+          El orden se guarda automáticamente y se refleja en el menú impreso.
+          {searchTerm.trim() && ' Limpia la búsqueda para reordenar.'}
+        </span>
+        {savingOrder && <span style={{ color: 'var(--primary)' }}>Guardando orden…</span>}
+      </div>
+
       {/* TABLA DE PRODUCTOS REALES */}
       <div className="card" style={{ padding: 0, overflow: 'auto', maxHeight: '60vh' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', minWidth: '700px' }}>
           <thead>
             <tr style={{ background: 'rgba(255,255,255,0.05)', borderBottom: '1px solid var(--border)' }}>
+              <th style={{ padding: '12px 6px 12px 14px', position: 'sticky', top: 0, background: '#1a1a1a', zIndex: 2, width: '36px' }} aria-label="Orden"></th>
               <th style={{ padding: '12px 16px', position: 'sticky', top: 0, background: '#1a1a1a', zIndex: 2 }}>Producto</th>
               <th style={{ padding: '12px 16px', position: 'sticky', top: 0, background: '#1a1a1a', zIndex: 2 }}>Cocción / Unidad</th>
               <th style={{ padding: '12px 16px', position: 'sticky', top: 0, background: '#1a1a1a', zIndex: 2 }}>Precio Indiv.</th>
@@ -353,7 +466,7 @@ export default function AdminMenu() {
           <tbody>
             {isLoading ? (
               <tr>
-                <td colSpan="6" style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                <td colSpan="7" style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
                   Cargando catálogo desde Supabase...
                 </td>
               </tr>
@@ -363,7 +476,7 @@ export default function AdminMenu() {
                   onClick={() => toggleCategory(catId)}
                   style={{ background: 'rgba(255,255,255,0.04)', cursor: 'pointer', borderBottom: '1px solid var(--border)' }}
                 >
-                  <td colSpan="6" style={{ padding: '10px 16px', fontWeight: 600, color: '#fff' }}>
+                  <td colSpan="7" style={{ padding: '10px 16px', fontWeight: 600, color: '#fff' }}>
                     <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                       {expanded[catId] ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                       {categoryName(catId === 'sin-categoria' ? null : catId)}
@@ -372,8 +485,40 @@ export default function AdminMenu() {
                   </td>
                 </tr>
                 {expanded[catId] && grouped[catId].map(item => (
-                  <tr key={item.id} style={{ borderBottom: '1px solid var(--border)' }}>
-                    <td style={{ padding: '12px 16px' }}>
+                  <tr
+                    key={item.id}
+                    onDragOver={(e) => handleDragOverRow(e, item)}
+                    onDragLeave={() => { if (dragOverId === item.id) setDragOverId(null); }}
+                    onDrop={(e) => { e.preventDefault(); handleDropOnRow(item); }}
+                    style={{
+                      borderBottom: '1px solid var(--border)',
+                      opacity: draggingId === item.id ? 0.45 : 1,
+                      background: dragOverId === item.id && draggingId !== item.id ? 'rgba(139,92,246,0.12)' : undefined,
+                      boxShadow: dragOverId === item.id && draggingId !== item.id ? 'inset 0 2px 0 var(--primary)' : undefined,
+                    }}
+                  >
+                    <td style={{ padding: '12px 6px 12px 14px', width: '36px' }}>
+                      <span
+                        draggable={canDrag}
+                        onDragStart={(e) => handleDragStart(e, item)}
+                        onDragEnd={handleDragEnd}
+                        onClick={(e) => e.stopPropagation()}
+                        title={canDrag ? 'Arrastrar para reordenar' : 'Limpia la búsqueda para reordenar'}
+                        aria-label={`Arrastrar para reordenar ${item.name}`}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          cursor: canDrag ? (draggingId === item.id ? 'grabbing' : 'grab') : 'not-allowed',
+                          color: 'var(--text-muted)',
+                          opacity: canDrag ? 1 : 0.35,
+                          touchAction: 'none',
+                          userSelect: 'none',
+                        }}
+                      >
+                        <GripVertical size={16} />
+                      </span>
+                    </td>
+                    <td style={{ padding: '12px 16px 12px 4px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                         {item.image && (
                           <img
@@ -432,7 +577,7 @@ export default function AdminMenu() {
             ))}
             {!isLoading && filteredItems.length === 0 && (
               <tr>
-                <td colSpan="6" style={{ padding: '30px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                <td colSpan="7" style={{ padding: '30px', textAlign: 'center', color: 'var(--text-muted)' }}>
                   No se encontraron productos coincidentes.
                 </td>
               </tr>

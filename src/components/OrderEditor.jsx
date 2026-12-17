@@ -15,7 +15,10 @@ import {
   AlertTriangle, 
   X, 
   Check, 
-  Edit3
+  Edit3,
+  ChevronDown,
+  Utensils,
+  Coffee
 } from 'lucide-react';
 
 const formatQtyUnit = (qty, unit) => {
@@ -27,6 +30,503 @@ const formatQtyUnit = (qty, unit) => {
     if (q >= 1000) return `${(q / 1000).toFixed(2).replace(/\.00$/, '')} kg`;
   }
   return `${qty} ${unit || ''}`.trim();
+};
+
+// Calcular el ajuste de precio de un modificador individual sobre un precio base
+const getModifierPrice = (modifierLabel, product, basePrice) => {
+  if (!modifierLabel || !product) return 0;
+  const mods = product.availableModifiers || product.optionGroups || [];
+  const flat = Array.isArray(mods) ? mods : [];
+  const mod = flat.find(m => m.label === modifierLabel);
+  if (!mod) return 0;
+  const type = mod.priceType || 'none';
+  const extra = Number(mod.priceExtra) || 0;
+  switch (type) {
+    case 'fixed': return extra;
+    case 'percentage': return basePrice * (extra / 100);
+    case 'discount-fixed': return -extra;
+    case 'discount-percentage': return -(basePrice * (extra / 100));
+    default: return 0;
+  }
+};
+
+// Calcular precio unitario de un ítem incluyendo modificadores
+const calculateItemUnitPrice = (item) => {
+  if (!item) return 0;
+  const basePrice = Number(item.unitPrice || item.product.price || 0);
+  const modifiers = item.selectedModifiers || [];
+  let modifierAdjustment = 0;
+  modifiers.forEach(m => {
+    modifierAdjustment += getModifierPrice(m, item.product, basePrice);
+  });
+  return basePrice + modifierAdjustment;
+};
+
+// Calcular total de un ítem (precio unitario con modificadores × cantidad) - legacy, kept for reference
+const _calculateItemTotal = (item) => {
+  if (!item) return 0;
+  return calculateItemUnitPrice(item) * (item.quantity || 1);
+};
+
+// Calcular precio de un modificador según presentación (individual u orden)
+const getModifierPriceByTier = (mod, product, isOrderTier) => {
+  if (!mod || !product) return 0;
+  const type = mod.priceType || 'none';
+  const singleExtra = Number(mod.single_priceExtra ?? mod.priceExtra) || 0;
+  const orderExtra = Number(mod.order_priceExtra ?? mod.priceExtra) || 0;
+  const extra = isOrderTier ? orderExtra : singleExtra;
+  const basePrice = isOrderTier 
+    ? Number(product.order_price || 0) 
+    : Number(product.single_price || product.price || 0);
+  
+  switch (type) {
+    case 'fixed': return extra;
+    case 'percentage': return basePrice * (extra / 100);
+    case 'discount-fixed': return -extra;
+    case 'discount-percentage': return -(basePrice * (extra / 100));
+    default: return 0;
+  }
+};
+
+// Calcular total de un ítem con lógica de optimización individual → orden
+const calculateItemTotalWithTierLogic = (item, product) => {
+  if (!item || !product) return 0;
+  
+  const quantity = Number(item.quantity) || 1;
+  const pricingTier = item.pricingTier || 'single';
+  const singlePrice = Number(product.single_price || product.price || 0);
+  const orderPrice = Number(product.order_price || 0);
+  const orderQty = Number(product.order_qty || 0);
+  const modifiers = item.selectedModifiers || [];
+  
+  // Obtener objetos de modificadores completos
+  const modObjects = modifiers.map(label => {
+    const mods = product.availableModifiers || product.optionGroups || [];
+    const flat = Array.isArray(mods) ? mods : [];
+    return flat.find(m => m.label === label);
+  }).filter(Boolean);
+  
+  if (pricingTier === 'order') {
+    // Todo se cobra a precio orden
+    const baseTotal = orderPrice * quantity;
+    const modTotal = modObjects.reduce((sum, mod) => 
+      sum + getModifierPriceByTier(mod, product, true) * quantity, 0);
+    return baseTotal + modTotal;
+  }
+  
+  // pricingTier === 'single'
+  if (quantity === 1) {
+    // Una sola unidad: precio individual + mods individual
+    const baseTotal = singlePrice;
+    const modTotal = modObjects.reduce((sum, mod) => 
+      sum + getModifierPriceByTier(mod, product, false), 0);
+    return baseTotal + modTotal;
+  }
+  
+  // Cantidad > 1 en presentación individual
+  if (orderPrice > 0 && orderQty > 0) {
+    // Optimización: agrupar en órdenes completas
+    const ordenesCompletas = Math.floor(quantity / orderQty);
+    const restantesIndividuales = quantity % orderQty;
+    const unidadesEnOrden = ordenesCompletas * orderQty;
+    
+    // Precio base optimizado
+    const baseTotal = (orderPrice * ordenesCompletas) + (singlePrice * restantesIndividuales);
+    
+    // Modificadores: precio orden para unidades en grupos completos, individual para el resto
+    const modTotal = modObjects.reduce((sum, mod) => {
+      const modOrderPrice = getModifierPriceByTier(mod, product, true);
+      const modSinglePrice = getModifierPriceByTier(mod, product, false);
+      return sum + (modOrderPrice * unidadesEnOrden) + (modSinglePrice * restantesIndividuales);
+    }, 0);
+    
+    return baseTotal + modTotal;
+  }
+  
+  // Sin precio orden o sin order_qty: todo individual
+  const baseTotal = singlePrice * quantity;
+  const modTotal = modObjects.reduce((sum, mod) => 
+    sum + getModifierPriceByTier(mod, product, false) * quantity, 0);
+  return baseTotal + modTotal;
+};
+
+// Helper para generar texto de desglose para el panel expandido
+const _getItemBreakdownText = (item, product) => {
+  if (!item || !product) return '';
+  
+  const quantity = Number(item.quantity) || 1;
+  const pricingTier = item.pricingTier || 'single';
+  const singlePrice = Number(product.single_price || product.price || 0);
+  const orderPrice = Number(product.order_price || 0);
+  const orderQty = Number(product.order_qty || 0);
+  const modifiers = item.selectedModifiers || [];
+  
+  const modObjects = modifiers.map(label => {
+    const mods = product.availableModifiers || product.optionGroups || [];
+    const flat = Array.isArray(mods) ? mods : [];
+    return flat.find(m => m.label === label);
+  }).filter(Boolean);
+  
+  const money = (n) => `$${Number(n).toFixed(2)}`;
+  let lines = [];
+  
+  if (pricingTier === 'order') {
+    lines.push(`Presentación: Por orden`);
+    lines.push(`Cantidad: ${quantity}`);
+    lines.push(`Desglose base: ${quantity} × ${money(orderPrice)} (Orden) = ${money(orderPrice * quantity)}`);
+  } else {
+    lines.push(`Presentación: Individual`);
+    lines.push(`Cantidad: ${quantity}`);
+    if (quantity > 1 && orderPrice > 0 && orderQty > 0) {
+      const ordenesCompletas = Math.floor(quantity / orderQty);
+      const restantesIndividuales = quantity % orderQty;
+      if (ordenesCompletas > 0) {
+        lines.push(`Desglose base: ${ordenesCompletas} × ${money(orderPrice)} (Orden de ${orderQty}) + ${restantesIndividuales} × ${money(singlePrice)} (Individual) = ${money(orderPrice * ordenesCompletas + singlePrice * restantesIndividuales)}`);
+      } else {
+        lines.push(`Desglose base: ${quantity} × ${money(singlePrice)} (Individual) = ${money(singlePrice * quantity)}`);
+      }
+    } else {
+      lines.push(`Desglose base: ${quantity} × ${money(singlePrice)} (Individual) = ${money(singlePrice * quantity)}`);
+    }
+  }
+  
+  if (modObjects.length > 0) {
+    let modLines = [];
+    modObjects.forEach(mod => {
+      if (pricingTier === 'order') {
+        const modPrice = getModifierPriceByTier(mod, product, true);
+        if (modPrice !== 0) {
+          modLines.push(`${quantity} × ${money(modPrice)} (Orden) = ${money(modPrice * quantity)}`);
+        }
+      } else if (quantity > 1 && orderPrice > 0 && orderQty > 0) {
+        const ordenesCompletas = Math.floor(quantity / orderQty);
+        const restantesIndividuales = quantity % orderQty;
+        const unidadesEnOrden = ordenesCompletas * orderQty;
+        const modOrderPrice = getModifierPriceByTier(mod, product, true);
+        const modSinglePrice = getModifierPriceByTier(mod, product, false);
+        if (modOrderPrice !== 0 || modSinglePrice !== 0) {
+          let parts = [];
+          if (unidadesEnOrden > 0 && modOrderPrice !== 0) parts.push(`${unidadesEnOrden} × ${money(modOrderPrice)} (Orden)`);
+          if (restantesIndividuales > 0 && modSinglePrice !== 0) parts.push(`${restantesIndividuales} × ${money(modSinglePrice)} (Individual)`);
+          if (parts.length) {
+            modLines.push(`${mod.label}: ${parts.join(' + ')} = ${money(modOrderPrice * unidadesEnOrden + modSinglePrice * restantesIndividuales)}`);
+          }
+        }
+      } else {
+        const modPrice = getModifierPriceByTier(mod, product, false);
+        if (modPrice !== 0) {
+          modLines.push(`${quantity} × ${money(modPrice)} (Individual) = ${money(modPrice * quantity)}`);
+        }
+      }
+    });
+    if (modLines.length) {
+      lines.push(`Modificadores: ${modLines.join('; ')}`);
+    }
+  }
+  
+  const total = calculateItemTotalWithTierLogic(item, product);
+  lines.push(`Total: ${money(total)}`);
+  
+  return lines.join('\n');
+};
+
+// Componente OrderItemCard con acordeón
+const OrderItemCard = ({ 
+  item, 
+  product, 
+  index,
+  onUpdateQuantity, 
+  onUpdateNotes, 
+  onEdit, 
+  onDelete, 
+  isLocked,
+  isExpanded,
+  onExpand
+}) => {
+  
+  const total = calculateItemTotalWithTierLogic(item, product);
+  const pricingTier = item.pricingTier || 'single';
+  const quantity = Number(item.quantity) || 1;
+  const orderPrice = Number(product.order_price || 0);
+  const orderQty = Number(product.order_qty || 0);
+  const modifiers = item.selectedModifiers || [];
+  
+  // Obtener objetos de modificadores completos para mostrar precios
+  const modObjects = modifiers.map(label => {
+    const mods = product.availableModifiers || product.optionGroups || [];
+    const flat = Array.isArray(mods) ? mods : [];
+    return flat.find(m => m.label === label);
+  }).filter(Boolean);
+  
+  const statusColors = {
+    pendiente: 'badge-warning',
+    en_proceso: 'badge-primary',
+    finalizado: 'badge-success'
+  };
+  
+  const statusLabels = {
+    pendiente: 'Pendiente',
+    en_proceso: 'En proceso',
+    finalizado: 'Finalizado'
+  };
+  
+  const status = item.status || 'pendiente';
+  const statusBadge = statusColors[status] || 'badge-warning';
+  const statusLabel = statusLabels[status] || 'Pendiente';
+  
+  // Miniatura fallback según tipo
+  const ThumbnailIcon = product.type === 'bebida' ? Coffee : Utensils;
+  
+  return (
+    <div 
+      key={item.id || index}
+      style={{ 
+        position: 'relative',
+        borderRadius: '10px',
+        overflow: 'hidden',
+        background: 'var(--surface)',
+        border: '1px solid var(--border)',
+        boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
+      }}
+    >
+      {/* Header siempre visible */}
+      <div 
+        style={{ 
+          display: 'flex', 
+          alignItems: 'center', 
+          gap: '10px', 
+          padding: '10px 12px',
+          cursor: 'pointer',
+          transition: 'background 0.15s ease',
+        }}
+        onClick={() => onExpand(index)}
+      >
+        {/* Miniatura */}
+        <div style={{ 
+          width: '36px', 
+          height: '36px', 
+          borderRadius: '6px', 
+          overflow: 'hidden',
+          flexShrink: 0,
+          background: 'rgba(99,102,241,0.15)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}>
+          {product.image ? (
+            <img 
+              src={product.image} 
+              alt={product.name} 
+              style={{ width: '100%', height: '100%', objectFit: 'cover' }} 
+            />
+          ) : (
+            <ThumbnailIcon size={18} color="var(--text-muted)" />
+          )}
+        </div>
+        
+        {/* Nombre + Estatus */}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <strong style={{ 
+              fontSize: '0.95rem', 
+              color: '#fff', 
+              whiteSpace: 'nowrap', 
+              overflow: 'hidden', 
+              textOverflow: 'ellipsis' 
+            }}>
+              {product.name}
+            </strong>
+            <span className={`badge ${statusBadge}`} style={{ fontSize: '0.6rem', flexShrink: 0 }}>
+              {statusLabel}
+            </span>
+          </div>
+          <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+            {pricingTier === 'order' 
+              ? `Por orden · ${formatQtyUnit(orderQty || 1, product.unit)}`
+              : `Individual · ${formatQtyUnit(product.single_qty || 1, product.unit)}`
+            }
+          </span>
+        </div>
+        
+        {/* Precio total + Cantidad + Flecha */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+          <strong style={{ color: 'var(--success)', fontSize: '1.1rem', whiteSpace: 'nowrap' }}>
+            ${total.toFixed(2)}
+          </strong>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+            <button 
+              className="btn btn-outline" 
+              style={{ padding: '2px 6px', height: '24px', opacity: isLocked ? 0.4 : 1 }}
+              disabled={isLocked}
+              onClick={(e) => { e.stopPropagation(); onUpdateQuantity(item, -1); }}
+            >
+              <Minus size={10} />
+            </button>
+            <span style={{ minWidth: '24px', textAlign: 'center', fontWeight: 600, fontSize: '0.9rem', color: '#fff' }}>
+              {quantity}
+            </span>
+            <button 
+              className="btn btn-outline" 
+              style={{ padding: '2px 6px', height: '24px', opacity: isLocked ? 0.4 : 1 }}
+              disabled={isLocked}
+              onClick={(e) => { e.stopPropagation(); onUpdateQuantity(item, 1); }}
+            >
+              <Plus size={10} />
+            </button>
+          </div>
+          <ChevronDown 
+            size={16} 
+            color="var(--text-muted)" 
+            style={{ 
+              transition: 'transform 0.2s ease',
+              transform: isExpanded ? 'rotate(180deg)' : 'rotate(0deg)',
+              flexShrink: 0,
+            }} 
+          />
+        </div>
+      </div>
+      
+      {/* Panel expandible */}
+      <div style={{ 
+        maxHeight: isExpanded ? '500px' : '0', 
+        overflow: 'hidden', 
+        transition: 'max-height 0.2s ease',
+        background: 'rgba(0,0,0,0.15)',
+        borderTop: '1px solid var(--border)',
+      }}>
+        <div style={{ padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          
+          {/* Modificadores con precios */}
+          {modObjects.length > 0 && (
+            <div>
+              <label style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 500, marginBottom: '4px', display: 'block' }}>
+                Modificadores seleccionados
+              </label>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                {modObjects.map((mod, idx) => {
+                  let modPrice, tierLabel;
+                  
+                  if (pricingTier === 'order') {
+                    modPrice = getModifierPriceByTier(mod, product, true);
+                    tierLabel = 'Orden';
+                  } else if (quantity > 1 && orderPrice > 0 && orderQty > 0) {
+                    const ordenesCompletas = Math.floor(quantity / orderQty);
+                    const restantesIndividuales = quantity % orderQty;
+                    const unidadesEnOrden = ordenesCompletas * orderQty;
+                    const modOrderPrice = getModifierPriceByTier(mod, product, true);
+                    const modSinglePrice = getModifierPriceByTier(mod, product, false);
+                    if (unidadesEnOrden > 0 && restantesIndividuales > 0) {
+                      modPrice = modOrderPrice * unidadesEnOrden + modSinglePrice * restantesIndividuales;
+                      tierLabel = `Orden×${unidadesEnOrden}+Ind×${restantesIndividuales}`;
+                    } else if (unidadesEnOrden > 0) {
+                      modPrice = modOrderPrice * unidadesEnOrden;
+                      tierLabel = `Orden×${unidadesEnOrden}`;
+                    } else {
+                      modPrice = modSinglePrice * restantesIndividuales;
+                      tierLabel = `Ind×${restantesIndividuales}`;
+                    }
+                  } else {
+                    modPrice = getModifierPriceByTier(mod, product, false);
+                    tierLabel = 'Individual';
+                  }
+                  
+                  const sign = modPrice >= 0 ? '+' : '−';
+                  const abs = Math.abs(modPrice);
+                  const isDiscount = modPrice < 0;
+                  
+                  return (
+                    <span 
+                      key={idx} 
+                      style={{ 
+                        background: isDiscount ? 'rgba(239, 68, 68, 0.2)' : 'rgba(139, 92, 246, 0.2)', 
+                        color: isDiscount ? '#fca5a5' : '#ddd6fe', 
+                        fontSize: '0.68rem', 
+                        padding: '3px 8px', 
+                        borderRadius: '4px',
+                        border: '1px solid ' + (isDiscount ? 'rgba(239, 68, 68, 0.3)' : 'rgba(139, 92, 246, 0.3)'),
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '4px'
+                      }}
+                    >
+                      ✓ {mod.label} {sign}${abs.toFixed(2)} <span style={{fontSize:'0.6rem',opacity:0.7}}>({tierLabel})</span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          
+          {/* Desglose de presentación */}
+          {quantity > 1 && pricingTier === 'single' && orderPrice > 0 && orderQty > 0 && (
+            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', padding: '8px', background: 'rgba(255,255,255,0.03)', borderRadius: '6px', lineHeight: 1.6 }}>
+              <strong style={{ color: '#cbd5e1', display: 'block', marginBottom: '4px' }}>Desglose de presentación:</strong>
+              <span>
+                {Math.floor(quantity / orderQty)} Orden{Math.floor(quantity / orderQty) > 1 ? 'es' : ''} de {orderQty} 
+                {quantity % orderQty > 0 ? ` + ${quantity % orderQty} Individual` : ''}
+              </span>
+            </div>
+          )}
+          
+          {/* Notas / Detalles adicionales */}
+          <div style={{ marginTop: '4px' }}>
+            <label style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 500, marginBottom: '4px', display: 'block' }}>
+              Detalles para {product.type === 'alimento' ? 'Cocina' : 'Barra'}:
+            </label>
+            <input 
+              className="input-base" 
+              style={{ padding: '8px 10px', fontSize: '0.8rem', background: 'rgba(0,0,0,0.3)', borderColor: 'rgba(255,255,255,0.1)' }}
+              placeholder="Texto libre (ej. sin sal, término medio, servir al final)..."
+              value={item.notes || ''}
+              disabled={isLocked}
+              onChange={(e) => onUpdateNotes(item.id, e.target.value)}
+            />
+          </div>
+          
+          {/* Botones Editar y Eliminar */}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+            <button 
+              type="button"
+              className="btn btn-outline"
+              style={{ 
+                padding: '6px 12px', 
+                fontSize: '0.75rem', 
+                display: 'flex', 
+                alignItems: 'center', 
+                gap: '5px',
+                opacity: isLocked ? 0.4 : 1
+              }}
+              onClick={() => onEdit(item)}
+              disabled={isLocked}
+              title={isLocked ? 'Requiere PIN de Admin para editar' : 'Editar opciones'}
+            >
+              <Edit3 size={12} />
+              <span>Editar</span>
+            </button>
+            <button 
+              className={`btn ${isLocked ? 'btn-danger' : 'btn-outline'}`}
+              style={{ 
+                padding: '6px 12px', 
+                fontSize: '0.75rem', 
+                display: 'flex', 
+                alignItems: 'center', 
+                gap: '5px',
+                color: isLocked ? '#fff' : '#f87171',
+                borderColor: isLocked ? 'transparent' : 'rgba(239,68,68,0.3)'
+              }}
+              onClick={() => onDelete(item)}
+              title={isLocked ? 'Requiere PIN de Admin para cancelar' : 'Eliminar de orden'}
+              disabled={false}
+            >
+              {isLocked ? <Lock size={12} /> : <Trash2 size={12} />}
+              <span>{isLocked ? 'Bloqueado (Admin)' : 'Eliminar'}</span>
+            </button>
+          </div>
+          
+        </div>
+      </div>
+    </div>
+  );
 };
 
 export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, onCancel }) {
@@ -64,6 +564,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
   const [orderItems, setOrderItems] = useState(
     orderToEdit ? JSON.parse(JSON.stringify(orderToEdit.items)) : []
   );
+  const [expandedIndex, setExpandedIndex] = useState(null);
   const initialItemsRef = useRef(orderToEdit ? JSON.parse(JSON.stringify(orderToEdit.items)) : []);
 
   // Cargar datos reales de Supabase al montar
@@ -257,6 +758,23 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
         : Number(modalProduct.single_price ?? modalProduct.price))
     : 0;
 
+  // Calcular precio total en tiempo real en el modal (incluye modificadores y cantidad)
+  const modalTotalPrice = modalProduct
+    ? calculateItemTotalWithTierLogic({
+        quantity: modalQuantity,
+        pricingTier: modalPricingTier,
+        selectedModifiers: modalModifiers
+      }, modalProduct)
+    : 0;
+
+  // Obtener precio de modificador individual para mostrar en cada botón
+  const getModalModifierPrice = (mod, product) => {
+    if (!mod || !product) return 0;
+    const isOrderTier = modalPricingTier === 'order';
+    const qty = isOrderTier ? (Number(product.order_qty) || 1) : 1;
+    return getModifierPriceByTier(mod, product, isOrderTier) * qty;
+  };
+
   // Seleccionar una opción respetando single/multiple del grupo
   const handleSelectChoice = (group, choice) => {
     const groupLabels = group.choices.map(c => c.label);
@@ -287,6 +805,8 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
     }
     const groups = normalizeOptionGroups(modalProduct.optionGroups || modalProduct.availableModifiers);
     const selectedOptions = buildStructuredSelection(groups, modalModifiers);
+    const basePrice = Number(modalUnitPrice);
+    const modifierPrice = modalModifiers.reduce((sum, m) => sum + getModifierPrice(m, modalProduct, basePrice), 0);
     const pricedProduct = { ...modalProduct, price: modalUnitPrice };
     if (editingItemId) {
       // Modificar existente
@@ -298,6 +818,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
             quantity: modalQuantity,
             pricingTier: modalPricingTier,
             unitPrice: modalUnitPrice,
+            modifierPrice,
             selectedModifiers: modalModifiers,
             selectedOptions,
             notes: modalNotes
@@ -313,6 +834,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
         quantity: modalQuantity,
         pricingTier: modalPricingTier,
         unitPrice: modalUnitPrice,
+        modifierPrice,
         selectedModifiers: modalModifiers,
         selectedOptions,
         notes: modalNotes,
@@ -372,6 +894,52 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
     setOrderItems(prev => prev.filter(i => i.id !== itemId));
   };
 
+  const stationForItem = (it) => {
+    const dest = it.destination || (it.product?.type === 'bebida' ? 'bar' : 'kitchen');
+    return dest;
+  };
+
+  // Calcular qué items cambiaron agrupados por estación (solo para modo edición)
+  const getChangedItemsByStation = () => {
+    if (!orderToEdit) return { kitchen: [], bar: [] };
+    const initial = initialItemsRef.current || [];
+    const initialMap = new Map();
+    initial.forEach(it => initialMap.set(String(it.id), it));
+
+    const changedByStation = { kitchen: [], bar: [] };
+
+    // Items nuevos o actualizados
+    orderItems.forEach(it => {
+      const initialIt = initialMap.get(String(it.id));
+      if (!initialIt) {
+        const station = stationForItem(it);
+        changedByStation[station].push({ ...it, type: 'new' });
+      } else if (
+        it.quantity !== initialIt.quantity ||
+        JSON.stringify(it.selectedModifiers) !== JSON.stringify(initialIt.selectedModifiers) ||
+        it.notes !== initialIt.notes ||
+        it.pricingTier !== initialIt.pricingTier ||
+        it.unitPrice !== initialIt.unitPrice ||
+        it.modifierPrice !== initialIt.modifierPrice ||
+        (it.product?.id || '') !== (initialIt.product?.id || '')
+      ) {
+        const station = stationForItem(it);
+        changedByStation[station].push({ ...it, type: 'updated' });
+      }
+    });
+
+    // Items eliminados
+    initial.forEach(it => {
+      const stillExists = orderItems.some(oit => String(oit.id) === String(it.id));
+      if (!stillExists) {
+        const station = stationForItem(it);
+        changedByStation[station].push({ ...it, type: 'cancelled' });
+      }
+    });
+
+    return changedByStation;
+  };
+
   // Guardar Orden
   const newOrderForPrint = async () => {
     const waiter = staffList.find(s => String(s.id) === String(waiterId));
@@ -413,10 +981,22 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
       });
       return;
     }
+    // En modo edición, si no hay cambios no guardar ni mostrar modal de impresión
+    if (orderToEdit && !itemsChanged()) {
+      await Swal.fire({
+        icon: 'info',
+        title: 'Sin cambios',
+        text: 'No se detectaron cambios en la orden.',
+        confirmButtonColor: 'var(--primary)',
+        customClass: { popup: 'swal-dark' }
+      });
+      return;
+    }
     try {
       const order = await newOrderForPrint();
-      console.log('[OrderEditor] llamando onSave con:', order);
-      onSave(order, initialItemsRef.current);
+      const changedItemsByStation = orderToEdit ? getChangedItemsByStation() : { kitchen: [], bar: [] };
+      console.log('[OrderEditor] llamando onSave con:', order, 'changedItemsByStation:', changedItemsByStation);
+      onSave(order, changedItemsByStation);
     } catch (e) {
       console.error('Error al preparar orden:', e);
       await Swal.fire({
@@ -442,6 +1022,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
       if (a.notes !== b.notes) return true;
       if (a.pricingTier !== b.pricingTier) return true;
       if (a.unitPrice !== b.unitPrice) return true;
+      if (a.modifierPrice !== b.modifierPrice) return true;
     }
     return false;
   };
@@ -472,8 +1053,12 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
 
   // Cálculos de totales
   const totalAmount = useMemo(() => {
-    return orderItems.reduce((acc, curr) => acc + (curr.product.price * curr.quantity), 0);
-  }, [orderItems]);
+    return orderItems.reduce((acc, curr) => {
+      const catalogProduct = productsList.find(p => String(p.id) === String(curr.product.id));
+      const product = catalogProduct || curr.product;
+      return acc + calculateItemTotalWithTierLogic(curr, product);
+    }, 0);
+  }, [orderItems, productsList]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 64px)', overflow: 'visible' }}>
@@ -631,11 +1216,11 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
         </div>
       </div>
 
-      {/* 2. CUERPO PRINCIPAL EN 2 COLUMNAS (CATÁLOGO / BUSCADOR IZQ  Y  PRODUCTOS SOLICITADOS DER) */}
-      <div style={{ display: 'grid', gridTemplateColumns: '7fr 3fr', gap: '14px', flex: 1, overflow: 'hidden' }}>
-        
-        {/* COLUMNA IZQUIERDA: BUSCADOR + MOSAICO DE CATEGORÍAS & PRODUCTOS CON IMÁGENES AL 100% */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: '16px' }}>
+      {/* 2. CUERPO PRINCIPAL EN 2 COLUMNAS (PRODUCTOS SOLICITADOS 2/3 IZQ  Y  CATÁLOGO / BUSCADOR 1/3 DER) */}
+      <div style={{ display: 'grid', gridTemplateColumns: '8fr 4fr', gap: '14px', flex: 1, overflow: 'hidden' }}>
+
+        {/* COLUMNA DERECHA (visual, order: 2): BUSCADOR + MOSAICO DE CATEGORÍAS & PRODUCTOS */}
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: '16px', order: 2 }}>
           <div style={{ marginBottom: '12px' }}>
             <div style={{ position: 'relative' }}>
               <Search size={16} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
@@ -667,7 +1252,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
             </div>
           )}
 
-          {/* VISTA 1: CARDS DE CATEGORÍAS */}
+          {/* VISTA 1: CARDS DE CATEGORÍAS - Imagen 100% con nombre en overlay inferior */}
           {!selectedCategory && !searchProductQuery && (
             <div style={{ flex: 1, overflowY: 'auto' }}>
               <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '8px' }}>Categorías del Menú:</div>
@@ -678,7 +1263,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
                     onClick={() => setSelectedCategory(cat)}
                     style={{ 
                       position: 'relative',
-                      height: '120px',
+                      height: '140px',
                       borderRadius: '12px',
                       overflow: 'hidden',
                       cursor: 'pointer',
@@ -686,41 +1271,38 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
                       border: '2px solid var(--border)',
                       boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
                       transition: 'transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease',
-                      display: 'flex',
-                      flexDirection: 'row',
-                      alignItems: 'stretch',
                     }}
                     onMouseEnter={(e) => { e.currentTarget.style.transform = 'scale(1.02)'; e.currentTarget.style.borderColor = 'var(--primary)'; }}
                     onMouseLeave={(e) => { e.currentTarget.style.transform = 'scale(1)'; e.currentTarget.style.borderColor = 'var(--border)'; }}
                   >
-                    {/* Columna izquierda: Imagen de categoría */}
+                    {/* Imagen ocupando 100% de la card */}
+                    {cat.image_url || cat.image ? (
+                      <img
+                        src={cat.image_url || cat.image}
+                        alt={cat.name}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', transition: 'transform 0.3s ease' }}
+                      />
+                    ) : (
+                      <div style={{ width: '100%', height: '100%', background: 'rgba(99,102,241,0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+                        <Plus size={24} />
+                      </div>
+                    )}
+                    
+                    {/* Overlay degradado inferior para resaltar el nombre */}
                     <div style={{ 
-                      width: '100px', 
-                      height: '100%', 
-                      position: 'relative',
-                      borderRight: '1px solid var(--border)',
-                      overflow: 'hidden',
+                      position: 'absolute', 
+                      bottom: 0, 
+                      left: 0, 
+                      right: 0,
+                      padding: '16px 12px 10px',
+                      background: 'linear-gradient(to top, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.4) 50%, transparent 100%)',
+                      pointerEvents: 'none',
                     }}>
-                      {cat.image_url || cat.image ? (
-                        <img
-                          src={cat.image_url || cat.image}
-                          alt={cat.name}
-                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                        />
-                      ) : (
-                        <div style={{ width: '100%', height: '100%', background: 'rgba(99,102,241,0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
-                          <Plus size={24} />
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Columna derecha: Nombre y productos de la categoría */}
-                    <div style={{ flex: 1, padding: '10px 12px', display: 'flex', flexDirection: 'column', justifyContent: 'center', minWidth: 0 }}>
-                      <h4 style={{ margin: '0 0 4px 0', fontSize: '1.05rem', color: 'var(--text-main)', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '30ch' }}>
+                      <h4 style={{ margin: 0, fontSize: '1.1rem', color: '#fff', fontWeight: 700, textShadow: '0 1px 3px rgba(0,0,0,0.5)' }}>
                         {cat.name}
                       </h4>
-                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '30ch', display: 'block' }}>
-                        {productsList.filter(p => p.category === cat.id).map(p => p.name).join(', ') || 'Sin productos'}
+                      <span style={{ fontSize: '0.7rem', color: 'rgba(255,255,255,0.8)', display: 'block', marginTop: '2px' }}>
+                        {productsList.filter(p => p.category === cat.id).length} productos
                       </span>
                     </div>
                   </div>
@@ -729,7 +1311,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
             </div>
           )}
 
-          {/* VISTA 2: CARDS DE PRODUCTOS CON IMAGEN DE FONDO 100% */}
+          {/* VISTA 2: CARDS DE PRODUCTOS - Imagen 100% con nombre y precio en overlay inferior */}
           {(selectedCategory || searchProductQuery) && (
             <div style={{ flex: 1, overflowY: 'auto' }}>
               <div className="menu-grid">
@@ -739,7 +1321,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
                     onClick={() => handleOpenAddModal(product)}
                     style={{ 
                       position: 'relative',
-                      height: '150px',
+                      height: '160px',
                       borderRadius: '12px',
                       overflow: 'hidden',
                       cursor: 'pointer',
@@ -747,115 +1329,70 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
                       border: '2px solid var(--border)',
                       boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
                       transition: 'transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease',
-                      display: 'flex',
-                      flexDirection: 'row',
-                      alignItems: 'stretch',
                     }}
                     onMouseEnter={(e) => { e.currentTarget.style.transform = 'scale(1.02)'; e.currentTarget.style.borderColor = 'var(--primary)'; }}
                     onMouseLeave={(e) => { e.currentTarget.style.transform = 'scale(1)'; e.currentTarget.style.borderColor = 'var(--border)'; }}
                   >
-                    {/* Columna izquierda: Imagen */}
+                    {/* Imagen ocupando 100% de la card */}
+                    {product.image ? (
+                      <img
+                        src={product.image}
+                        alt={product.name}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', transition: 'transform 0.3s ease' }}
+                      />
+                    ) : (
+                      <div style={{ width: '100%', height: '100%', background: 'rgba(99,102,241,0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+                        <Plus size={24} />
+                      </div>
+                    )}
+                    
+                    {/* Overlay degradado inferior para resaltar nombre y precio */}
                     <div style={{ 
-                      width: '110px', 
-                      height: '100%', 
-                      position: 'relative',
-                      borderRight: '1px solid var(--border)',
-                      overflow: 'hidden',
+                      position: 'absolute', 
+                      bottom: 0, 
+                      left: 0, 
+                      right: 0,
+                      padding: '14px 12px 10px',
+                      background: 'linear-gradient(to top, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.5) 50%, transparent 100%)',
+                      pointerEvents: 'none',
                     }}>
-                      {product.image ? (
-                        <img
-                          src={product.image}
-                          alt={product.name}
-                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                        />
-                      ) : (
-                        <div style={{ width: '100%', height: '100%', background: 'rgba(99,102,241,0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
-                          <Plus size={24} />
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: '8px' }}>
+                        <div style={{ minWidth: 0 }}>
+                          <h4 style={{ margin: '0 0 2px 0', fontSize: '1rem', color: '#fff', fontWeight: 700, textShadow: '0 1px 3px rgba(0,0,0,0.5)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {product.name}
+                          </h4>
+                          <span style={{ fontSize: '0.7rem', color: 'rgba(255,255,255,0.8)', display: 'block' }}>
+                            {product.type === 'bebida' ? '🥤 Bebida' : '🍽️ Alimento'}
+                          </span>
                         </div>
-                      )}
-                    </div>
-
-                    {/* Columna derecha: Contenido */}
-                    <div style={{ flex: 1, padding: '10px 12px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', minWidth: 0 }}>
-                      {/* Nombre del producto arriba */}
-                      <div style={{ marginBottom: '6px' }}>
-                        <h4 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-main)', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {product.name}
-                        </h4>
-                      </div>
-
-                      {/* Precio + cantidad arriba a la derecha */}
-                      <div style={{ 
-                        display: 'flex', 
-                        justifyContent: 'flex-end', 
-                        alignItems: 'center', 
-                        gap: '8px',
-                        marginBottom: '4px',
-                      }}>
-                        <span style={{ 
-                          background: 'rgba(16,185,129,0.15)', 
-                          color: '#34d399', 
-                          padding: '2px 8px', 
-                          borderRadius: '6px', 
-                          fontSize: '0.85rem', 
-                          fontWeight: 700,
-                          whiteSpace: 'nowrap'
-                        }}>
-                          {product.single_qty ?? 1} x ${product.single_price ?? product.price}
-                        </span>
-                        {product.order_price ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '2px', flexShrink: 0 }}>
                           <span style={{ 
-                            background: 'rgba(167,139,250,0.15)', 
-                            color: '#a78bfa', 
-                            padding: '2px 8px', 
+                            background: 'rgba(16,185,129,0.9)', 
+                            color: '#fff', 
+                            padding: '3px 8px', 
                             borderRadius: '6px', 
-                            fontSize: '0.75rem', 
-                            fontWeight: 600,
-                            whiteSpace: 'nowrap'
+                            fontSize: '0.8rem', 
+                            fontWeight: 700,
+                            whiteSpace: 'nowrap',
+                            boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
                           }}>
-                            {product.order_qty ?? 1} x ${product.order_price}
+                            {product.single_qty ?? 1} x ${product.single_price ?? product.price}
                           </span>
-                        ) : null}
-                      </div>
-
-                      {/* Cocción / Doneness */}
-                      {product.doneness && (
-                        <div style={{ 
-                          display: 'flex', 
-                          justifyContent: 'flex-end', 
-                          alignItems: 'center', 
-                          marginBottom: 'auto',
-                        }}>
-                          <span style={{ 
-                            fontSize: '0.7rem', 
-                            color: 'var(--text-muted)', 
-                            background: 'rgba(0,0,0,0.3)', 
-                            padding: '2px 8px', 
-                            borderRadius: '4px'
-                          }}>
-                            {product.doneness}
-                          </span>
+                          {product.order_price ? (
+                            <span style={{ 
+                              background: 'rgba(167,139,250,0.9)', 
+                              color: '#fff', 
+                              padding: '2px 8px', 
+                              borderRadius: '6px', 
+                              fontSize: '0.7rem', 
+                              fontWeight: 600,
+                              whiteSpace: 'nowrap',
+                              boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
+                            }}>
+                              {product.order_qty ?? 1} x ${product.order_price}
+                            </span>
+                          ) : null}
                         </div>
-                      )}
-
-                      {/* Descripción corta */}
-                      <div style={{ 
-                        marginTop: 'auto', 
-                        paddingTop: '6px',
-                        borderTop: '1px solid rgba(0,0,0,0.1)',
-                      }}>
-                        <p style={{ 
-                          margin: 0, 
-                          fontSize: '0.78rem', 
-                          color: 'var(--text-muted)', 
-                          lineHeight: '1.4',
-                          display: '-webkit-box',
-                          WebkitLineClamp: '2',
-                          WebkitBoxOrient: 'vertical',
-                          overflow: 'hidden',
-                        }}>
-                          {product.short_description || product.description || 'Sin descripción corta disponible.'}
-                        </p>
                       </div>
                     </div>
                   </div>
@@ -870,8 +1407,8 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
           )}
         </div>
 
-        {/* COLUMNA DERECHA: CARDS DE PRODUCTOS SOLICITADOS (CON IMAGEN DE FONDO Y PANEL DE DETALLES INTEGRADO) */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: '16px' }}>
+        {/* COLUMNA IZQUIERDA (visual, order: 1): CARDS DE PRODUCTOS SOLICITADOS */}
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: '16px', order: 1 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
             <h3 style={{ margin: 0, fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <ShoppingBag size={18} color="var(--primary)" /> Productos Solicitados ({orderItems.length})
@@ -886,145 +1423,27 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
               <div style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--text-muted)' }}>
                 <ShoppingBag size={48} style={{ opacity: 0.3, marginBottom: '12px' }} />
                 <p style={{ margin: 0, fontWeight: 500 }}>No hay productos en esta orden aún.</p>
-                <small>Selecciona cualquier producto del catálogo a la izquierda para configurarlo.</small>
+                <small>Selecciona cualquier producto del catálogo a la derecha para configurarlo.</small>
               </div>
             ) : (
-              orderItems.map((item) => {
+              orderItems.map((item, index) => {
+                const catalogProduct = productsList.find(p => String(p.id) === String(item.product.id));
+                const product = catalogProduct || item.product;
                 const isLocked = !canEditLocked && (item.status === 'en_proceso' || item.status === 'finalizado');
                 return (
-                  <div 
+                  <OrderItemCard
                     key={item.id}
-                    style={{ 
-                      position: 'relative',
-                      borderRadius: '12px',
-                      overflow: 'hidden',
-                      backgroundImage: `url(${item.product.image})`,
-                      backgroundSize: 'cover',
-                      backgroundPosition: 'center',
-                      boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
-                      border: '1px solid rgba(255,255,255,0.1)'
-                    }}
-                  >
-                    {/* Capa de fondo oscura para máxima legibilidad de los controles */}
-                    <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(135deg, rgba(15,23,42,0.95) 0%, rgba(30,41,59,0.92) 100%)' }} />
-
-                    <div style={{ position: 'relative', zIndex: 2, padding: '12px 14px' }}>
-                      {/* Cabecera del ítem */}
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
-                        <div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <strong style={{ fontSize: '1rem', color: '#fff' }}>{item.product.name}</strong>
-                            <span className={`badge ${
-                              item.status === 'pendiente' ? 'badge-warning' : 
-                              item.status === 'en_proceso' ? 'badge-primary' : 'badge-success'
-                            }`} style={{ fontSize: '0.65rem' }}>
-                              {item.status ? item.status.replace('_', ' ') : 'pendiente'}
-                            </span>
-                          </div>
-                          <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
-                            {formatQtyUnit(item.pricingTier === 'order' ? (item.product.order_qty ?? 1) : (item.product.single_qty ?? 1), item.product.unit)} · {item.pricingTier === 'order' ? 'Por orden' : 'Individual'}
-                          </span>
-                        </div>
-                        <div style={{ textAlign: 'right' }}>
-                          <strong style={{ color: 'var(--success)', fontSize: '1.1rem' }}>
-                            ${item.product.price * item.quantity}
-                          </strong>
-                        </div>
-                      </div>
-
-                      {/* Modificadores / Opciones seleccionadas */}
-                      {item.selectedModifiers && item.selectedModifiers.length > 0 && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '8px' }}>
-                          {item.selectedModifiers.map((mod, idx) => (
-                            <span 
-                              key={idx} 
-                              style={{ 
-                                background: 'rgba(139, 92, 246, 0.25)', 
-                                color: '#ddd6fe', 
-                                fontSize: '0.7rem', 
-                                padding: '2px 7px', 
-                                borderRadius: '4px',
-                                border: '1px solid rgba(139, 92, 246, 0.4)'
-                              }}
-                            >
-                              ✓ {mod}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* PANEL DE DETALLES INTEGRADO DENTRO DE LA CARD (ESPECIFICACIONES PARA COCINA/BARRA) */}
-                      <div style={{ marginBottom: '10px' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px' }}>
-                          <label style={{ fontSize: '0.7rem', color: '#cbd5e1', fontWeight: 500 }}>
-                            Detalles para {item.product.type === 'alimento' ? 'Cocina' : 'Barra'}:
-                          </label>
-                          <button 
-                            type="button" 
-                            className="btn btn-outline" 
-                            style={{ padding: '2px 6px', fontSize: '0.65rem', height: 'auto', opacity: isLocked ? 0.4 : 1 }}
-                            disabled={isLocked}
-                            onClick={() => handleOpenEditItemModal(item)}
-                          >
-                            <Edit3 size={10} /> Ajustar Opciones
-                          </button>
-                        </div>
-                        <input 
-                          className="input-base" 
-                          style={{ padding: '6px 10px', fontSize: '0.8rem', background: 'rgba(0,0,0,0.5)', borderColor: 'rgba(255,255,255,0.1)' }}
-                          placeholder="Texto libre (ej. sin sal, término medio, servir al final)..."
-                          value={item.notes || ''}
-                          disabled={isLocked}
-                          onChange={(e) => updateItemNotes(item.id, e.target.value)}
-                        />
-                      </div>
-
-                      {/* Controles de Cantidad y Botón de Eliminar */}
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '6px', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <button 
-                            className="btn btn-outline" 
-                            style={{ padding: '2px 8px', height: '26px', opacity: isLocked ? 0.4 : 1 }}
-                            disabled={isLocked}
-                            onClick={() => updateQuantity(item, -1)}
-                          >
-                            <Minus size={12} />
-                          </button>
-                          <span style={{ minWidth: '24px', textAlign: 'center', fontWeight: 600, fontSize: '0.9rem', color: '#fff' }}>
-                            {item.quantity}
-                          </span>
-                          <button 
-                            className="btn btn-outline" 
-                            style={{ padding: '2px 8px', height: '26px', opacity: isLocked ? 0.4 : 1 }}
-                            disabled={isLocked}
-                            onClick={() => updateQuantity(item, 1)}
-                          >
-                            <Plus size={12} />
-                          </button>
-                        </div>
-
-                        {/* Botón Eliminar: Candado si está en proceso/finalizado, o basurero directo si es pendiente */}
-                        <button 
-                          className={`btn ${isLocked ? 'btn-danger' : 'btn-outline'}`}
-                          style={{ 
-                            padding: '4px 10px', 
-                            fontSize: '0.75rem', 
-                            display: 'flex', 
-                            alignItems: 'center', 
-                            gap: '5px',
-                            color: isLocked ? '#fff' : '#f87171',
-                            borderColor: isLocked ? 'transparent' : 'rgba(239,68,68,0.3)'
-                          }}
-                          onClick={() => handleRequestDelete(item)}
-                          title={isLocked ? 'Requiere PIN de Admin para cancelar' : 'Eliminar de orden'}
-                        >
-                          {isLocked ? <Lock size={12} /> : <Trash2 size={12} />}
-                          <span>{isLocked ? 'Bloqueado (Admin)' : 'Eliminar'}</span>
-                        </button>
-                      </div>
-
-                    </div>
-                  </div>
+                    item={item}
+                    product={product}
+                    index={index}
+                    onUpdateQuantity={updateQuantity}
+                    onUpdateNotes={updateItemNotes}
+                    onEdit={handleOpenEditItemModal}
+                    onDelete={handleRequestDelete}
+                    isLocked={isLocked}
+                    isExpanded={expandedIndex === index}
+                    onExpand={(i) => setExpandedIndex(expandedIndex === i ? null : i)}
+                  />
                 );
               })
             )}
@@ -1057,7 +1476,12 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
                   </span>
                   <h3 style={{ margin: '4px 0 0 0', fontSize: '1.2rem', color: '#fff' }}>{modalProduct.name}</h3>
                 </div>
-                <strong style={{ color: 'var(--success)', fontSize: '1.2rem' }}>${modalUnitPrice}</strong>
+                <div style={{ textAlign: 'right' }}>
+                  <strong style={{ color: 'var(--success)', fontSize: '1.2rem' }}>${modalTotalPrice.toFixed(2)}</strong>
+                  <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                    {modalQuantity} × {modalPricingTier === 'order' ? 'Orden' : 'Individual'}
+                  </div>
+                </div>
               </div>
               <button 
                 onClick={() => setModalProduct(null)} 
@@ -1113,6 +1537,8 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
                         {group.choices.map(choice => {
                           const isChecked = modalModifiers.includes(choice.label);
+                          const modExtraPrice = getModalModifierPrice(choice, modalProduct);
+                          const showExtra = modExtraPrice !== 0;
                           return (
                             <div
                               key={choice.id}
@@ -1120,6 +1546,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
                               style={{
                                 display: 'flex',
                                 alignItems: 'center',
+                                justifyContent: 'space-between',
                                 gap: '8px',
                                 padding: '8px 10px',
                                 borderRadius: '8px',
@@ -1129,16 +1556,32 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
                                 transition: 'all 0.15s ease'
                               }}
                             >
-                              <input
-                                type={group.type === 'single' ? 'radio' : 'checkbox'}
-                                name={`grp-${group.id}`}
-                                checked={isChecked}
-                                onChange={() => {}}
-                                style={{ cursor: 'pointer', accentColor: 'var(--primary)' }}
-                              />
-                              <span style={{ fontSize: '0.8rem', color: isChecked ? '#fff' : 'var(--text-muted)' }}>
-                                {choice.label}
-                              </span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: 0 }}>
+                                <input
+                                  type={group.type === 'single' ? 'radio' : 'checkbox'}
+                                  name={`grp-${group.id}`}
+                                  checked={isChecked}
+                                  onChange={() => {}}
+                                  style={{ cursor: 'pointer', accentColor: 'var(--primary)' }}
+                                />
+                                <span style={{ fontSize: '0.8rem', color: isChecked ? '#fff' : 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                  {choice.label}
+                                </span>
+                              </div>
+                              {showExtra && (
+                                <span style={{ 
+                                  fontSize: '0.7rem', 
+                                  color: modExtraPrice > 0 ? '#ffd700' : '#f87171',
+                                  fontWeight: 600,
+                                  whiteSpace: 'nowrap',
+                                  background: modExtraPrice > 0 ? 'rgba(255, 215, 0, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                                  padding: '2px 6px',
+                                  borderRadius: '4px',
+                                  border: modExtraPrice > 0 ? '1px solid rgba(255, 215, 0, 0.3)' : '1px solid rgba(239, 68, 68, 0.3)'
+                                }}>
+                                  {modExtraPrice > 0 ? '+' : ''}{modExtraPrice.toFixed(2)}
+                                </span>
+                              )}
                             </div>
                           );
                         })}

@@ -106,6 +106,21 @@ CREATE TABLE IF NOT EXISTS asadero.products (
     category_id VARCHAR(50) NOT NULL REFERENCES asadero.categories(id),
     name VARCHAR(150) NOT NULL,
     options JSONB DEFAULT '[]'::jsonb,
+    -- Estructura options (JSONB):
+    -- [
+    --   {
+    --     "id": "grp-1", "name": "Queso", "type": "single", "required": false,
+    --     "choices": [
+    --       { "id": "ch-1", "label": "Con queso", "default": false,
+    --         "priceType": "fixed", "priceExtra": 5,           -- legacy (compat)
+    --         "single_priceExtra": 5, "order_priceExtra": 10   -- NEW: precios por presentación
+    --       }
+    --     ]
+    --   }
+    -- ]
+    -- single_priceExtra: ajuste aplicado a unidades individuales
+    -- order_priceExtra: ajuste aplicado a unidades en grupos de order_qty
+    -- Fallback: si single_priceExtra/order_priceExtra no existen, usa priceExtra
     doneness VARCHAR(50),
     unit VARCHAR(30) DEFAULT 'piece',
     single_qty DECIMAL(10, 2) DEFAULT 1.00,
@@ -118,6 +133,7 @@ CREATE TABLE IF NOT EXISTS asadero.products (
     image_url TEXT,
     is_popular BOOLEAN DEFAULT FALSE,
     is_active BOOLEAN DEFAULT TRUE,
+    display_order INT NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );

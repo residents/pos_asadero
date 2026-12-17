@@ -18,7 +18,12 @@ export function normalizeOptionGroups(options) {
       choices: (g.choices || []).map((c, i) => ({
         id: c.id || `ch-${i}`,
         label: c.label ?? String(c),
-        default: !!c.default
+        default: !!c.default,
+        priceType: c.priceType || 'none',
+        priceExtra: Number(c.priceExtra) || 0,
+        // NEW: precios por presentación (fallback a priceExtra legacy)
+        single_priceExtra: c.single_priceExtra != null ? Number(c.single_priceExtra) : (Number(c.priceExtra) || 0),
+        order_priceExtra: c.order_priceExtra != null ? Number(c.order_priceExtra) : (Number(c.priceExtra) || 0)
       }))
     }));
   }
@@ -32,7 +37,11 @@ export function normalizeOptionGroups(options) {
     choices: options.map((label, i) => ({
       id: `legacy-${i}`,
       label: typeof label === 'string' ? label : String(label),
-      default: false
+      default: false,
+      priceType: 'none',
+      priceExtra: 0,
+      single_priceExtra: 0,
+      order_priceExtra: 0
     }))
   }];
 }
@@ -81,13 +90,24 @@ export async function getCategories() {
 }
 
 export async function getProducts() {
-  const { data, error } = await supabase
-    .schema('asadero')
-    .from('products')
-    .select('*')
-    .eq('is_active', true)
-    .order('name', { ascending: true });
-  
+  const buildQuery = (withOrder) => {
+    let query = supabase
+      .schema('asadero')
+      .from('products')
+      .select('*')
+      .eq('is_active', true);
+    if (withOrder) query = query.order('display_order', { ascending: true });
+    return query.order('name', { ascending: true });
+  };
+
+  let { data, error } = await buildQuery(true);
+
+  // Respaldo previo a ejecutar add_products_display_order.sql en Supabase:
+  // si la columna aún no existe, se conserva el orden alfabético anterior.
+  if (error && /display_order/.test(error.message || '')) {
+    ({ data, error } = await buildQuery(false));
+  }
+
   if (error) {
     console.error('Error al consultar productos:', error);
     throw error;
@@ -109,19 +129,42 @@ export async function getProducts() {
     description: p.description,
     image: p.image_url,
     short_description: p.short_description || null,
+    display_order: Number(p.display_order) || 0,
     isPopular: p.is_popular,
     optionGroups: normalizeOptionGroups(p.options),
     availableModifiers: normalizeOptionGroups(p.options).flatMap(g =>
-      g.choices.map(c => ({ id: c.id, label: c.label, defaultSelected: c.default, group: g.id, groupType: g.type }))
+      g.choices.map(c => ({ 
+        id: c.id, 
+        label: c.label, 
+        defaultSelected: c.default, 
+        group: g.id, 
+        groupType: g.type, 
+        priceType: c.priceType, 
+        priceExtra: c.priceExtra,
+        single_priceExtra: c.single_priceExtra,
+        order_priceExtra: c.order_priceExtra
+      }))
     )
   }));
 }
 
 export async function createProduct(productData) {
+  const payload = { ...productData };
+  // Sin orden explícito, el producto nuevo va al final de su categoría.
+  if (payload.display_order == null && payload.category_id) {
+    const { data: last } = await supabase
+      .schema('asadero')
+      .from('products')
+      .select('display_order')
+      .eq('category_id', payload.category_id)
+      .order('display_order', { ascending: false })
+      .limit(1);
+    payload.display_order = ((Number(last?.[0]?.display_order) || 0) + 10);
+  }
   const { data, error } = await supabase
     .schema('asadero')
     .from('products')
-    .insert([productData])
+    .insert([payload])
     .select();
   if (error) throw error;
   return data[0];
@@ -189,6 +232,42 @@ export async function deleteProduct(id) {
     .delete()
     .eq('id', id);
   if (error) throw error;
+}
+
+// Persiste el orden manual (drag and drop) de una lista de productos.
+// orderedIds debe venir en el orden deseado; se asignan 10, 20, 30...
+// para dejar huecos ante inserciones futuras sin reescribir todo.
+export async function updateProductsOrder(orderedIds) {
+  if (!Array.isArray(orderedIds) || orderedIds.length === 0) return;
+  const results = await Promise.all(
+    orderedIds.map((id, i) =>
+      supabase
+        .schema('asadero')
+        .from('products')
+        .update({ display_order: (i + 1) * 10 })
+        .eq('id', id)
+    )
+  );
+  const failed = results.find((r) => r.error);
+  if (failed) throw failed.error;
+}
+
+// Persiste el orden manual (drag and drop) de una lista de categorías.
+// orderedIds debe venir en el orden deseado; se asignan 10, 20, 30...
+// para dejar huecos ante inserciones futuras sin reescribir todo.
+export async function updateCategoriesOrder(orderedIds) {
+  if (!Array.isArray(orderedIds) || orderedIds.length === 0) return;
+  const results = await Promise.all(
+    orderedIds.map((id, i) =>
+      supabase
+        .schema('asadero')
+        .from('categories')
+        .update({ display_order: (i + 1) * 10 })
+        .eq('id', id)
+    )
+  );
+  const failed = results.find((r) => r.error);
+  if (failed) throw failed.error;
 }
 
 // ==========================================
@@ -879,11 +958,13 @@ export async function uploadCategoryImage(file) {
 }
 
 // Actualizar categoría (nombre e imagen)
-export async function updateCategory(id, { name, image_url }) {
+export async function updateCategory(id, { name, image_url, display_order }) {
+  const updates = { name, image_url };
+  if (display_order != null) updates.display_order = Number(display_order);
   const { data, error } = await supabase
     .schema('asadero')
     .from('categories')
-    .update({ name, image_url })
+    .update(updates)
     .eq('id', id)
     .select();
   if (error) throw error;

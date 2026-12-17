@@ -7,12 +7,12 @@ const stationForItem = (it) => {
   return dest;
 };
 
-export default function OrderConfirmationModal({ order, onClose, onConfirmed, initialItems }) {
+export default function OrderConfirmationModal({ order, onClose, onConfirmed, changedItemsByStation = { kitchen: [], bar: [] } }) {
   const [saving, setSaving] = useState(false);
   const [kitchenPrinted, setKitchenPrinted] = useState(false);
   const [barraPrinted, setBarraPrinted] = useState(false);
 
-  console.log('[OrderConfirmationModal] render, order:', order, 'step: independent buttons');
+  console.log('[OrderConfirmationModal] render, order:', order, 'changedItemsByStation:', changedItemsByStation);
 
   const items = order.items || [];
   const foodItems = items.filter(it => stationForItem(it) === 'kitchen');
@@ -25,7 +25,14 @@ export default function OrderConfirmationModal({ order, onClose, onConfirmed, in
     console.log('[OrderConfirmationModal] printKitchen called');
     setSaving(true);
     try {
-      await printStationReceipt(order, 'kitchen', initialItems);
+      const changedKitchen = (changedItemsByStation.kitchen || []).filter(it => it.type !== 'cancelled');
+      const itemsToPrint = changedKitchen.length > 0 ? changedKitchen : foodItems;
+      if (itemsToPrint.length === 0) {
+        setKitchenPrinted(true);
+        setSaving(false);
+        return;
+      }
+      await printStationReceipt(order, 'kitchen', itemsToPrint);
       setKitchenPrinted(true);
     } catch (err) {
       console.error('[OrderConfirmationModal] printKitchen failed:', err?.message || err);
@@ -44,7 +51,14 @@ export default function OrderConfirmationModal({ order, onClose, onConfirmed, in
     console.log('[OrderConfirmationModal] printBarra called');
     setSaving(true);
     try {
-      await printStationReceipt(order, 'bar', initialItems);
+      const changedBarra = (changedItemsByStation.bar || []).filter(it => it.type !== 'cancelled');
+      const itemsToPrint = changedBarra.length > 0 ? changedBarra : drinkItems;
+      if (itemsToPrint.length === 0) {
+        setBarraPrinted(true);
+        setSaving(false);
+        return;
+      }
+      await printStationReceipt(order, 'bar', itemsToPrint);
       setBarraPrinted(true);
     } catch (err) {
       console.error('[OrderConfirmationModal] printBarra failed:', err?.message || err);

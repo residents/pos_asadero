@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
-import { Image, Save } from 'lucide-react';
-import { getCategories, updateCategory, uploadCategoryImage } from '../services/restaurantService';
+import { Image, Save, GripVertical } from 'lucide-react';
+import { getCategories, updateCategory, uploadCategoryImage, updateCategoriesOrder } from '../services/restaurantService';
 
 export default function AdminCategories() {
   const [categories, setCategories] = useState([]);
@@ -10,20 +10,84 @@ export default function AdminCategories() {
   const [newFile, setNewFile] = useState(null);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
+  const [draggingId, setDraggingId] = useState(null);
+  const [dragOverId, setDragOverId] = useState(null);
+  const [savingOrder, setSavingOrder] = useState(false);
 
   useEffect(() => {
-    load();
+    let mounted = true;
+    (async () => {
+      try {
+        const data = await getCategories();
+        if (mounted) {
+          setCategories(data);
+          setMsg('');
+        }
+      } catch (err) {
+        if (mounted) setMsg('Error al cargar categorías: ' + err.message);
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    })();
+    return () => { mounted = false; };
   }, []);
 
-  const load = async () => {
+  const handleDragStart = (e, item) => {
+    setDraggingId(item.id);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(item.id));
+    const row = e.currentTarget.closest('tr');
+    if (row) e.dataTransfer.setDragImage(row, 16, 16);
+  };
+
+  const handleDragEnd = () => {
+    setDraggingId(null);
+    setDragOverId(null);
+  };
+
+  const handleDragOverRow = (e, item) => {
+    if (!draggingId || draggingId === item.id) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (dragOverId !== item.id) setDragOverId(item.id);
+  };
+
+  const handleDropOnRow = async (targetItem) => {
+    const sourceId = draggingId;
+    setDragOverId(null);
+    setDraggingId(null);
+    if (!sourceId || sourceId === targetItem.id) return;
+
+    const sourceItem = categories.find(c => c.id === sourceId);
+    if (!sourceItem) return;
+
+    const reordered = [...categories];
+    const from = reordered.findIndex(c => c.id === sourceId);
+    const to = reordered.findIndex(c => c.id === targetItem.id);
+    if (from < 0 || to < 0) return;
+
+    const [moved] = reordered.splice(from, 1);
+    reordered.splice(to, 0, moved);
+    const orderedIds = reordered.map((c) => c.id);
+
+    // Optimistic update
+    setCategories(reordered);
+
+    setSavingOrder(true);
     try {
-      const data = await getCategories();
-      setCategories(data);
-      setMsg('');
+      await updateCategoriesOrder(orderedIds);
+      setMsg('Orden de categorías guardado.');
     } catch (err) {
-      setMsg('Error al cargar categorías: ' + err.message);
+      console.error('Error al guardar orden de categorías:', err);
+      try {
+        const data = await getCategories();
+        setCategories(data);
+      } catch {
+        setMsg('Error al recargar categorías.');
+      }
+      setMsg('Error al guardar el orden de categorías.');
     } finally {
-      setLoading(false);
+      setSavingOrder(false);
     }
   };
 
@@ -57,7 +121,12 @@ export default function AdminCategories() {
       setMsg('Categoría guardada.');
       setEditingId(null);
       setNewFile(null);
-      await load();
+      try {
+        const data = await getCategories();
+        setCategories(data);
+      } catch {
+        setMsg('Categoría guardada, pero no se pudo recargar la lista.');
+      }
     } catch (err) {
       setMsg('Error: ' + err.message);
     } finally {
@@ -80,9 +149,16 @@ export default function AdminCategories() {
         </div>
       )}
 
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px', fontSize: '0.8rem', color: 'var(--text-muted)', flexWrap: 'wrap' }}>
+        <GripVertical size={14} />
+        <span>Arrastra el controlador al inicio de cada fila para reordenar las categorías. El orden se guarda automáticamente y se refleja en el menú y en el buscador de productos.</span>
+        {savingOrder && <span style={{ color: 'var(--primary)' }}>Guardando orden…</span>}
+      </div>
+
       <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '20px' }}>
         <thead>
           <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border)' }}>
+            <th style={{ padding: '10px', color: 'var(--text-muted)', fontSize: '0.75rem', width: '36px' }}>Orden</th>
             <th style={{ padding: '10px', color: 'var(--text-muted)', fontSize: '0.75rem' }}>Categoría</th>
             <th style={{ padding: '10px', color: 'var(--text-muted)', fontSize: '0.75rem' }}>Imagen</th>
             <th style={{ padding: '10px', color: 'var(--text-muted)', fontSize: '0.75rem' }}>Acciones</th>
@@ -90,7 +166,36 @@ export default function AdminCategories() {
         </thead>
         <tbody>
           {categories.map(cat => (
-            <tr key={cat.id} style={{ borderBottom: '1px solid var(--border)' }}>
+            <tr
+              key={cat.id}
+              onDragOver={(e) => handleDragOverRow(e, cat)}
+              onDragLeave={() => { if (dragOverId === cat.id) setDragOverId(null); }}
+              onDrop={(e) => { e.preventDefault(); handleDropOnRow(cat); }}
+              style={{
+                borderBottom: '1px solid var(--border)',
+                opacity: draggingId === cat.id ? 0.45 : 1,
+                background: dragOverId === cat.id && draggingId !== cat.id ? 'rgba(139,92,246,0.12)' : undefined,
+                boxShadow: dragOverId === cat.id && draggingId !== cat.id ? 'inset 0 2px 0 var(--primary)' : undefined,
+              }}
+            >
+              <td style={{ padding: '10px', width: '36px' }}>
+                <span
+                  draggable
+                  onDragStart={(e) => handleDragStart(e, cat)}
+                  onDragEnd={handleDragEnd}
+                  title="Arrastrar para reordenar"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    cursor: 'grab',
+                    color: 'var(--text-muted)',
+                    touchAction: 'none',
+                    userSelect: 'none',
+                  }}
+                >
+                  <GripVertical size={16} />
+                </span>
+              </td>
               <td style={{ padding: '10px', color: 'var(--text-main)' }}>{cat.name}</td>
               <td style={{ padding: '10px' }}>
                 {cat.image_url ? (

@@ -188,6 +188,59 @@ class PrintProxy {
     });
   }
 
+  // Método independiente para imprimir comandas de cocina/barra (sin pasar por print legacy HTML)
+  printStation(stationReceiptData) {
+    return new Promise((resolve, reject) => {
+      const msgId = Date.now() + Math.random();
+      let settled = false;
+      const cleanup = () => {
+        if (this.pendingPrints.has(msgId)) this.pendingPrints.delete(msgId);
+      };
+      const handleResponse = (msg) => {
+        if (msg.type === 'print_result' && (msg.msgId === msgId || msg.msgId == null)) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeoutId);
+          this.off('message', handleResponse);
+          cleanup();
+          if (msg.success) resolve(msg);
+          else reject(new Error(msg.error || 'Error de impresión en proxy'));
+        }
+      };
+      this.pendingPrints.set(msgId, { resolve, reject });
+      this.on('message', handleResponse);
+
+      const sendPrint = () => {
+        this.send({ type: 'print_station', ...stationReceiptData, msgId });
+      };
+
+      console.log('[PrintProxy] Enviando comanda de estación:', { type: 'print_station', station: stationReceiptData.station, order: stationReceiptData.order?.orderNumber });
+
+      if (this.ws?.readyState === WebSocket.OPEN) {
+        sendPrint();
+      } else {
+        this.connect();
+        const waitInterval = setInterval(() => {
+          if (this.ws?.readyState === WebSocket.OPEN) {
+            clearInterval(waitInterval);
+            sendPrint();
+          }
+        }, 100);
+        setTimeout(() => clearInterval(waitInterval), 5000);
+      }
+
+      // Timeout de seguridad
+      const timeoutId = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        this.off('message', handleResponse);
+        cleanup();
+        console.error('[PrintProxy] Timeout de impresión de estación (30s) msgId=', msgId);
+        reject(new Error('Timeout de impresión de estación: no se recibió respuesta del proxy'));
+      }, 30000);
+    });
+  }
+
   ping() {
     return new Promise((resolve) => {
       const handlePong = (msg) => {
@@ -250,5 +303,5 @@ export async function printReceipt(receiptData) {
 
 // Helper para imprimir comanda de cocina/barra usando objeto estructurado (layout en proxy)
 export async function printStationReceipt(stationReceiptData) {
-  return printProxy.print(stationReceiptData, {}, 'print_station');
+  return printProxy.printStation(stationReceiptData);
 }
