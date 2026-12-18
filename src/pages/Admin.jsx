@@ -7,7 +7,8 @@ import AdminClients from '../components/AdminClients';
 import AdminUsers from '../components/AdminUsers';
 import AdminConfig from '../pages/AdminConfig';
 import AdminCategories from './AdminCategories';
-import { LayoutDashboard, UtensilsCrossed, Tag, Users, UserCog, Settings, Image } from 'lucide-react';
+import AdminOfflineStatus from '../components/AdminOfflineStatus';
+import { LayoutDashboard, UtensilsCrossed, Tag, Users, UserCog, Settings, Image, Wifi } from 'lucide-react';
 
 export default function Admin() {
   const [searchParams] = useSearchParams();
@@ -69,6 +70,13 @@ export default function Admin() {
         >
           <Image size={16} /> Categorías
         </button>
+        <button 
+          className={`btn ${activeTab === 'offline' ? 'btn-primary' : 'btn-outline'}`} 
+          style={activeTab === 'offline' ? {} : { border: '1px solid transparent' }}
+          onClick={() => setActiveTab('offline')}
+        >
+          <Wifi size={16} /> Offline
+        </button>
       </div>
 
       {/* Renderizado condicional */}
@@ -79,6 +87,7 @@ export default function Admin() {
       {activeTab === 'users' && <AdminUsers />}
       {activeTab === 'config' && <AdminConfig />}
       {activeTab === 'categories' && <AdminCategories />}
+      {activeTab === 'offline' && <AdminOfflineStatus />}
     </div>
   );
 }

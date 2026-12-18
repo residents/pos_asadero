@@ -6,6 +6,7 @@ import {
   subscribeOrderDetails,
   getConfig,
 } from '../services/restaurantService';
+import { getOrdersOffline, updateOrderItemStatusOffline } from '../services/offlineService';
 import {
   acknowledge as acknowledgeItem,
   registerItem,
@@ -34,7 +35,7 @@ export default function Cocina({ compact = false }) {
 
   const load = useCallback(async () => {
     try {
-      const data = await getOrders();
+      const data = await getOrdersOffline();
       setOrders(data);
       setError('');
       data.forEach((order) => {
@@ -129,7 +130,7 @@ export default function Cocina({ compact = false }) {
   const changeStatus = async (orderId, itemId, newStatus) => {
     try {
       acknowledgeItem('cocina', itemId);
-      await updateOrderItemStatus(orderId, itemId, newStatus);
+      await updateOrderItemStatusOffline(orderId, itemId, newStatus);
       await load();
     } catch (err) {
       console.error(err);

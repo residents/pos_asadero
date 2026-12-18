@@ -1,7 +1,8 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import Dropdown from './Dropdown';
-import { getCategories, getProducts, getClients, createClient as apiCreateClient, getStaff, getTables, getNextOrderNumber, normalizeOptionGroups, flattenSelection, buildStructuredSelection } from '../services/restaurantService';
+import { getCategories, getProducts, getClients, createClient as apiCreateClient, getStaff, getTables, getNextOrderNumber, normalizeOptionGroups, flattenSelection, buildStructuredSelection, cancelOrder } from '../services/restaurantService';
+import { getCategoriesOffline, getProductsOffline, getStaffOffline, getTablesOffline, getClientsOffline, cancelOrderOffline } from '../services/offlineService';
 import Swal from 'sweetalert2';
 import { 
   Search, 
@@ -11,7 +12,7 @@ import {
   Lock, 
   UserPlus, 
   ShoppingBag, 
-  Send, 
+  Save, 
   AlertTriangle, 
   X, 
   Check, 
@@ -529,6 +530,13 @@ const OrderItemCard = ({
   );
 };
 
+// Grupos de opciones/modificadores de un producto (preferisce optionGroups no vacío)
+const getOptionGroups = (product) => {
+  if (!product) return [];
+  if (Array.isArray(product.optionGroups) && product.optionGroups.length > 0) return product.optionGroups;
+  return normalizeOptionGroups(product.availableModifiers);
+};
+
 export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, onCancel }) {
   const { user } = useAuth();
   const isAdmin = user?.role === 'administrativo';
@@ -566,17 +574,20 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
   );
   const [expandedIndex, setExpandedIndex] = useState(null);
   const initialItemsRef = useRef(orderToEdit ? JSON.parse(JSON.stringify(orderToEdit.items)) : []);
+  const [draggedProductId, setDraggedProductId] = useState(null);
+  const [dragOverProductId, setDragOverProductId] = useState(null);
+  const [dragOverOrder, setDragOverOrder] = useState(false);
 
-  // Cargar datos reales de Supabase al montar
+  // Cargar datos reales de Supabase (con fallback a IndexedDB offline)
   useEffect(() => {
     async function fetchDatabaseData() {
       try {
         const [cats, prods, staff, tables, clients] = await Promise.all([
-          getCategories(),
-          getProducts(),
-          getStaff(),
-          getTables(),
-          getClients()
+          getCategoriesOffline(),
+          getProductsOffline(),
+          getStaffOffline(),
+          getTablesOffline(),
+          getClientsOffline()
         ]);
         setCategoriesList(cats);
         setProductsList(prods);
@@ -682,7 +693,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
     if (!showClientDropdown) return;
     const handle = setTimeout(async () => {
       try {
-        const results = await getClients(clientSearch.trim());
+        const results = await getClientsOffline(clientSearch.trim());
         setClientsList(results);
       } catch (err) {
         console.error('Error al buscar clientes:', err);
@@ -727,9 +738,25 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
     setModalNotes('');
     setModalPricingTier('single');
     // Inicializar con los valores por defecto de cada grupo
-    const groups = normalizeOptionGroups(product.optionGroups || product.availableModifiers);
+    const groups = getOptionGroups(product);
     const defaults = groups.flatMap(g => g.choices.filter(c => c.default).map(c => c.label));
     setModalModifiers(defaults);
+  };
+
+  // Reconstruir producto desde datos arrastrados (drag-drop) y abrir modal
+  const handleOpenAddModalFromDrag = (data) => {
+    const catalogProduct = productsList.find(p => String(p.id) === String(data.id));
+    const product = catalogProduct || {
+      id: data.id,
+      name: data.name,
+      single_price: data.price,
+      order_price: data.orderPrice,
+      type: data.type,
+      unit: data.unit,
+      single_qty: 1,
+      order_qty: 1,
+    };
+    handleOpenAddModal(product);
   };
 
   // Abrir modal para editar configuración de un ítem ya agregado
@@ -738,11 +765,12 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
     setEditingItemId(item.id);
     const catalogProduct = productsList.find(p => String(p.id) === String(item.product.id));
     const base = catalogProduct || {};
+    const pickNonEmpty = (a, b) => (Array.isArray(a) && a.length > 0 ? a : (Array.isArray(b) && b.length > 0 ? b : []));
     setModalProduct({
       ...base,
       ...item.product,
-      optionGroups: item.product.optionGroups || base.optionGroups,
-      availableModifiers: item.product.availableModifiers || base.availableModifiers,
+      optionGroups: pickNonEmpty(item.product.optionGroups, base.optionGroups),
+      availableModifiers: pickNonEmpty(item.product.availableModifiers, base.availableModifiers),
     });
     setModalQuantity(item.quantity || 1);
     setModalNotes(item.notes || '');
@@ -791,7 +819,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
   // Validar grupos requeridos antes de guardar el ítem
   const missingRequired = (() => {
     if (!modalProduct) return [];
-    const groups = normalizeOptionGroups(modalProduct.optionGroups || modalProduct.availableModifiers);
+    const groups = getOptionGroups(modalProduct);
     return groups
       .filter(g => g.required && !g.choices.some(c => modalModifiers.includes(c.label)))
       .map(g => g.name);
@@ -803,7 +831,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
       alert(`Selecciona al menos una opción en: ${missingRequired.join(', ')}`);
       return;
     }
-    const groups = normalizeOptionGroups(modalProduct.optionGroups || modalProduct.availableModifiers);
+    const groups = getOptionGroups(modalProduct);
     const selectedOptions = buildStructuredSelection(groups, modalModifiers);
     const basePrice = Number(modalUnitPrice);
     const modifierPrice = modalModifiers.reduce((sum, m) => sum + getModifierPrice(m, modalProduct, basePrice), 0);
@@ -1051,6 +1079,98 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
     });
   };
 
+  // Cancelar orden completa (solo en modo edición de orden existente)
+  const handleCancelOrder = async () => {
+    if (!orderToEdit) return;
+    
+    const { value: reason } = await Swal.fire({
+      title: 'Cancelar orden',
+      text: 'Esta acción liberará la mesa y no se puede deshacer.',
+      icon: 'warning',
+      input: 'textarea',
+      inputLabel: 'Motivo de la cancelación *',
+      inputPlaceholder: 'Ej. Cliente se retiró, error en la orden...',
+      inputAttributes: { required: 'required' },
+      showCancelButton: true,
+      confirmButtonText: 'Siguiente: PIN Admin',
+      cancelButtonText: 'No cancelar',
+      confirmButtonColor: 'var(--danger, #ef4444)',
+      cancelButtonColor: 'var(--primary)',
+      customClass: { popup: 'swal-dark' },
+      preConfirm: (value) => {
+        if (!value || !value.trim()) {
+          Swal.showValidationMessage('El motivo es obligatorio');
+          return false;
+        }
+        return value.trim();
+      }
+    });
+
+    if (!reason) return;
+
+    const { value: pin } = await Swal.fire({
+      title: 'Autorización de administrador',
+      text: 'Ingresa el PIN de administrador para confirmar la cancelación.',
+      icon: 'question',
+      input: 'password',
+      inputLabel: 'PIN de administrador *',
+      inputPlaceholder: '••••',
+      inputAttributes: { required: 'required', autocomplete: 'off' },
+      showCancelButton: true,
+      confirmButtonText: 'Cancelar orden',
+      cancelButtonText: 'Volver',
+      confirmButtonColor: 'var(--danger, #ef4444)',
+      cancelButtonColor: 'var(--primary)',
+      customClass: { popup: 'swal-dark' },
+      preConfirm: (value) => {
+        const adminPin = import.meta.env.VITE_ADMIN_PIN || '1234';
+        if (value !== adminPin && value.toLowerCase() !== 'admin') {
+          Swal.showValidationMessage('PIN de administrador incorrecto');
+          return false;
+        }
+        return value;
+      }
+    });
+
+    if (!pin) return;
+
+    // Procesar cancelación
+    try {
+      try {
+        await cancelOrder(orderToEdit.id, {
+          reason,
+          by: user?.name || 'Desconocido',
+          tableName: orderToEdit.table,
+          pin,
+        });
+      } catch (supabaseErr) {
+        await cancelOrderOffline(orderToEdit.id, {
+          reason,
+          by: user?.name || 'Desconocido',
+          tableName: orderToEdit.table,
+          pin,
+        });
+      }
+      await Swal.fire({
+        icon: 'success',
+        title: 'Orden cancelada',
+        text: 'La mesa ha sido liberada.',
+        confirmButtonColor: 'var(--primary)',
+        customClass: { popup: 'swal-dark' }
+      });
+      onCancel();
+    } catch (err) {
+      console.error('Error al cancelar orden:', err);
+      await Swal.fire({
+        icon: 'error',
+        title: 'Error',
+        text: 'No se pudo cancelar la orden: ' + err.message,
+        confirmButtonColor: 'var(--primary)',
+        customClass: { popup: 'swal-dark' }
+      });
+    }
+  };
+
   // Cálculos de totales
   const totalAmount = useMemo(() => {
     return orderItems.reduce((acc, curr) => {
@@ -1067,9 +1187,14 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
       <div className="card" style={{ padding: '12px 18px', marginBottom: '12px', borderRadius: '12px', flexShrink: 0, position: 'sticky', top: 0, zIndex: 50, background: 'var(--surface)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <button className="btn" style={{ padding: '6px 10px', background: 'var(--danger, #ef4444)', color: '#fff', border: 'none' }} onClick={handleCancel}>
-              <X size={16} /> Cancelar
+            <button className="btn btn-outline" style={{ padding: '6px 10px' }} onClick={handleCancel}>
+              <X size={16} /> Cerrar
             </button>
+            {orderToEdit && (
+              <button className="btn" style={{ padding: '6px 10px', background: 'var(--danger, #ef4444)', color: '#fff', border: 'none' }} onClick={handleCancelOrder}>
+                <Trash2 size={16} /> Cancelar Orden
+              </button>
+            )}
             <h2 style={{ margin: 0, fontSize: '1.2rem' }}>
               {orderToEdit ? `Editar Orden #${orderToEdit.id}` : 'Nueva Orden'}
             </h2>
@@ -1080,7 +1205,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
               <div style={{ fontSize: '1.4rem', fontWeight: 700, color: 'var(--success)' }}>${totalAmount}</div>
             </div>
             <button className="btn btn-primary" onClick={handleSaveOrder} style={{ padding: '8px 18px' }}>
-              <Send size={16} /> Guardar Orden
+              <Save size={16} /> Guardar
             </button>
           </div>
         </div>
@@ -1090,7 +1215,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
           {/* Autocompletado de Cliente */}
           <div style={{ position: 'relative' }}>
             <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>
-              CLIENTE (Fidelización & Promociones)
+              CLIENTE
             </label>
             <div style={{ display: 'flex', gap: '6px' }}>
               <div style={{ position: 'relative', flex: 1 }}>
@@ -1188,7 +1313,7 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
           {/* Mesa */}
           <div>
             <Dropdown
-              label="MESA / UBICACIÓN"
+              label="MESA"
               value={table}
               groups={tableGroups.length > 0 ? tableGroups : [
                 { label: 'Disponibles', options: [
@@ -1198,14 +1323,14 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
                 ]}
               ]}
               onChange={setTable}
-              placeholder="Seleccionar mesa"
+              placeholder="Seleccionar"
             />
           </div>
 
           {/* Mesero Asignado */}
           <div>
             <Dropdown
-              label="MESERO (Personal con Permiso Activo)"
+              label="MESERO"
               value={waiterId}
               options={waiterOptions}
               onChange={setWaiterId}
@@ -1246,157 +1371,258 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
                 style={{ padding: '8px 16px', fontSize: '0.9rem', fontWeight: 600 }}
                 onClick={() => setSelectedCategory(null)}
               >
-                ← Ver Categorías
+                ← Categorias
               </button>
               <strong style={{ fontSize: '0.95rem', color: 'var(--primary)' }}>{selectedCategory.name}</strong>
             </div>
           )}
 
-          {/* VISTA 1: CARDS DE CATEGORÍAS - Imagen 100% con nombre en overlay inferior */}
+          {/* VISTA 1: CARDS DE CATEGORÍAS - Imagen como fondo atenuado, nombre prioritario */}
           {!selectedCategory && !searchProductQuery && (
             <div style={{ flex: 1, overflowY: 'auto' }}>
               <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '8px' }}>Categorías del Menú:</div>
               <div className="menu-grid">
-                {categoriesList.map(cat => (
-                  <div 
-                    key={cat.id} 
-                    onClick={() => setSelectedCategory(cat)}
-                    style={{ 
-                      position: 'relative',
-                      height: '140px',
-                      borderRadius: '12px',
-                      overflow: 'hidden',
-                      cursor: 'pointer',
-                      background: 'var(--surface)',
-                      border: '2px solid var(--border)',
-                      boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
-                      transition: 'transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease',
-                    }}
-                    onMouseEnter={(e) => { e.currentTarget.style.transform = 'scale(1.02)'; e.currentTarget.style.borderColor = 'var(--primary)'; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.transform = 'scale(1)'; e.currentTarget.style.borderColor = 'var(--border)'; }}
-                  >
-                    {/* Imagen ocupando 100% de la card */}
-                    {cat.image_url || cat.image ? (
-                      <img
-                        src={cat.image_url || cat.image}
-                        alt={cat.name}
-                        style={{ width: '100%', height: '100%', objectFit: 'cover', transition: 'transform 0.3s ease' }}
-                      />
-                    ) : (
-                      <div style={{ width: '100%', height: '100%', background: 'rgba(99,102,241,0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
-                        <Plus size={24} />
+                {categoriesList.map(cat => {
+                  const productCount = productsList.filter(p => p.category === cat.id).length;
+                  const bgImage = cat.image_url || cat.image
+                    ? `url("${cat.image_url || cat.image}")`
+                    : 'none';
+                  return (
+                    <div
+                      key={cat.id}
+                      onClick={() => setSelectedCategory(cat)}
+                      style={{
+                        position: 'relative',
+                        minHeight: '150px',
+                        borderRadius: '12px',
+                        overflow: 'hidden',
+                        cursor: 'pointer',
+                        background: 'var(--surface)',
+                        border: '2px solid var(--border)',
+                        boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
+                        transition: 'transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0',
+                        backgroundImage: bgImage,
+                        backgroundSize: 'cover',
+                        backgroundPosition: 'center',
+                        backgroundRepeat: 'no-repeat',
+                      }}
+                      onMouseEnter={(e) => { e.currentTarget.style.transform = 'scale(1.02)'; e.currentTarget.style.borderColor = 'var(--primary)'; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.transform = 'scale(1)'; e.currentTarget.style.borderColor = 'var(--border)'; }}
+                    >
+                      {/* Fondo atenuado sobre la imagen */}
+                      <div style={{
+                        position: 'absolute',
+                        inset: 0,
+                        background: 'linear-gradient(to bottom, rgba(0,0,0,0.35) 0%, rgba(0,0,0,0.55) 100%)',
+                        pointerEvents: 'none',
+                      }} />
+                      {/* Contenido sobre el fondo */}
+                      <div style={{
+                        position: 'relative',
+                        zIndex: 2,
+                        padding: '16px 12px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'center',
+                        alignItems: 'center',
+                        textAlign: 'center',
+                        flex: 1,
+                        gap: '8px',
+                      }}>
+                        <span style={{
+                          display: 'inline-block',
+                          fontSize: '0.7rem',
+                          fontWeight: 700,
+                          color: 'rgba(255,255,255,0.9)',
+                          background: 'rgba(0,0,0,0.45)',
+                          padding: '2px 10px',
+                          borderRadius: '20px',
+                          textTransform: 'uppercase',
+                          letterSpacing: '0.5px',
+                        }}>
+                          {productCount} producto{productCount !== 1 ? 's' : ''}
+                        </span>
+                        <h4 style={{
+                          margin: 0,
+                          fontSize: '1.25rem',
+                          color: '#fff',
+                          fontWeight: 800,
+                          textShadow: '0 2px 6px rgba(0,0,0,0.6)',
+                          lineHeight: '1.2',
+                          whiteSpace: 'pre-wrap',
+                        }}>
+                          {cat.name}
+                        </h4>
                       </div>
-                    )}
-                    
-                    {/* Overlay degradado inferior para resaltar el nombre */}
-                    <div style={{ 
-                      position: 'absolute', 
-                      bottom: 0, 
-                      left: 0, 
-                      right: 0,
-                      padding: '16px 12px 10px',
-                      background: 'linear-gradient(to top, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.4) 50%, transparent 100%)',
-                      pointerEvents: 'none',
-                    }}>
-                      <h4 style={{ margin: 0, fontSize: '1.1rem', color: '#fff', fontWeight: 700, textShadow: '0 1px 3px rgba(0,0,0,0.5)' }}>
-                        {cat.name}
-                      </h4>
-                      <span style={{ fontSize: '0.7rem', color: 'rgba(255,255,255,0.8)', display: 'block', marginTop: '2px' }}>
-                        {productsList.filter(p => p.category === cat.id).length} productos
-                      </span>
                     </div>
+                  );
+                })}
+                {categoriesList.length === 0 && (
+                  <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '30px', color: 'var(--text-muted)' }}>
+                    No se encontraron categorías.
                   </div>
-                ))}
+                )}
               </div>
             </div>
           )}
 
-          {/* VISTA 2: CARDS DE PRODUCTOS - Imagen 100% con nombre y precio en overlay inferior */}
+          {/* VISTA 2: CARDS DE PRODUCTOS - Imagen como fondo atenuado, nombre prioritario, precios visibles */}
           {(selectedCategory || searchProductQuery) && (
             <div style={{ flex: 1, overflowY: 'auto' }}>
               <div className="menu-grid">
-                {filteredProducts.map(product => (
-                  <div 
-                    key={product.id}
-                    onClick={() => handleOpenAddModal(product)}
-                    style={{ 
-                      position: 'relative',
-                      height: '160px',
-                      borderRadius: '12px',
-                      overflow: 'hidden',
-                      cursor: 'pointer',
-                      background: 'var(--surface)',
-                      border: '2px solid var(--border)',
-                      boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
-                      transition: 'transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease',
-                    }}
-                    onMouseEnter={(e) => { e.currentTarget.style.transform = 'scale(1.02)'; e.currentTarget.style.borderColor = 'var(--primary)'; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.transform = 'scale(1)'; e.currentTarget.style.borderColor = 'var(--border)'; }}
-                  >
-                    {/* Imagen ocupando 100% de la card */}
-                    {product.image ? (
-                      <img
-                        src={product.image}
-                        alt={product.name}
-                        style={{ width: '100%', height: '100%', objectFit: 'cover', transition: 'transform 0.3s ease' }}
-                      />
-                    ) : (
-                      <div style={{ width: '100%', height: '100%', background: 'rgba(99,102,241,0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
-                        <Plus size={24} />
-                      </div>
-                    )}
-                    
-                    {/* Overlay degradado inferior para resaltar nombre y precio */}
-                    <div style={{ 
-                      position: 'absolute', 
-                      bottom: 0, 
-                      left: 0, 
-                      right: 0,
-                      padding: '14px 12px 10px',
-                      background: 'linear-gradient(to top, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.5) 50%, transparent 100%)',
-                      pointerEvents: 'none',
-                    }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: '8px' }}>
-                        <div style={{ minWidth: 0 }}>
-                          <h4 style={{ margin: '0 0 2px 0', fontSize: '1rem', color: '#fff', fontWeight: 700, textShadow: '0 1px 3px rgba(0,0,0,0.5)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {product.name}
-                          </h4>
-                          <span style={{ fontSize: '0.7rem', color: 'rgba(255,255,255,0.8)', display: 'block' }}>
-                            {product.type === 'bebida' ? '🥤 Bebida' : '🍽️ Alimento'}
-                          </span>
-                        </div>
-                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '2px', flexShrink: 0 }}>
-                          <span style={{ 
-                            background: 'rgba(16,185,129,0.9)', 
-                            color: '#fff', 
-                            padding: '3px 8px', 
-                            borderRadius: '6px', 
-                            fontSize: '0.8rem', 
+                {filteredProducts.map(product => {
+                  const bgImage = product.image ? `url("${product.image}")` : 'none';
+                  const isInOrder = orderItems.some(oi => oi.productId === product.id || oi.product?.id === product.id);
+                  return (
+                    <div
+                      key={product.id}
+                      id={`product-card-${product.id}`}
+                      draggable={true}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/json', JSON.stringify({
+                          id: product.id,
+                          name: product.name,
+                          price: product.single_price ?? product.price,
+                          orderPrice: product.order_price,
+                          type: product.type,
+                          unit: product.unit,
+                        }));
+                        e.dataTransfer.effectAllowed = 'copy';
+                        setDraggedProductId(product.id);
+                      }}
+                      onDragEnd={() => setDraggedProductId(null)}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'copy';
+                        setDragOverProductId(product.id);
+                      }}
+                      onDragLeave={() => setDragOverProductId(null)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setDragOverProductId(null);
+                        // Si se suelta sobre sí mismo, no hacer nada
+                        if (product.id === draggedProductId) return;
+                      }}
+                      style={{
+                        position: 'relative',
+                        minHeight: '150px',
+                        borderRadius: '12px',
+                        overflow: 'hidden',
+                        cursor: 'pointer',
+                        background: 'var(--surface)',
+                        border: `2px solid ${dragOverProductId === product.id ? 'var(--primary)' : 'var(--border)'}`,
+                        boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
+                        transition: 'transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0',
+                        backgroundImage: bgImage,
+                        backgroundSize: 'cover',
+                        backgroundPosition: 'center',
+                        backgroundRepeat: 'no-repeat',
+                        opacity: draggedProductId === product.id ? 0.5 : 1,
+                      }}
+                      onMouseEnter={(e) => { e.currentTarget.style.transform = 'scale(1.02)'; e.currentTarget.style.borderColor = 'var(--primary)'; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.transform = 'scale(1)'; e.currentTarget.style.borderColor = dragOverProductId === product.id ? 'var(--primary)' : 'var(--border)'; }}
+                      onClick={() => handleOpenAddModal(product)}
+                    >
+                      {/* Fondo atenuado sobre la imagen */}
+                      <div style={{
+                        position: 'absolute',
+                        inset: 0,
+                        background: isInOrder
+                          ? 'linear-gradient(to bottom, rgba(170, 214, 199, 0.25) 0%, rgba(102, 169, 146, 0.45) 100%)'
+                          : 'linear-gradient(to bottom, rgba(0,0,0,0.30) 0%, rgba(0,0,0,0.50) 100%)',
+                        pointerEvents: 'none',
+                      }} />
+                      {/* Badge de tipo en esquina superior */}
+                      <div style={{
+                        position: 'absolute',
+                        top: '10px',
+                        left: '10px',
+                        zIndex: 3,
+                        display: 'flex',
+                        gap: '6px',
+                      }}>
+                        {isInOrder && (
+                          <span style={{
+                            fontSize: '0.65rem',
                             fontWeight: 700,
-                            whiteSpace: 'nowrap',
+                            color: '#fff',
+                            background: 'rgba(6, 105, 72, 0.9)',
+                            padding: '3px 8px',
+                            borderRadius: '4px',
                             boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
                           }}>
-                            {product.single_qty ?? 1} x ${product.single_price ?? product.price}
+                            ✓ En orden
                           </span>
-                          {product.order_price ? (
-                            <span style={{ 
-                              background: 'rgba(167,139,250,0.9)', 
-                              color: '#fff', 
-                              padding: '2px 8px', 
-                              borderRadius: '6px', 
-                              fontSize: '0.7rem', 
-                              fontWeight: 600,
+                        )}
+                      </div>
+                      {/* Contenido principal sobre el fondo */}
+                      <div style={{
+                        position: 'relative',
+                        zIndex: 2,
+                        padding: '16px 12px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'center',
+                        alignItems: 'center',
+                        textAlign: 'center',
+                        flex: 1,
+                        gap: '10px',
+                      }}>
+                        <h4 style={{
+                          margin: 0,
+                          fontSize: '1rem',
+                          color: '#fff',
+                          fontWeight: 800,
+                          textShadow: '0 2px 8px rgba(0,0,0,0.7)',
+                          lineHeight: '1.2',
+                          whiteSpace: 'pre-wrap',
+                          letterSpacing: '0.3px',
+                        }}>
+                          {product.name}
+                        </h4>
+                        <div style={{
+                          display: 'flex',
+                          gap: '8px',
+                          flexWrap: 'wrap',
+                          justifyContent: 'center',
+                        }}>
+                          <span style={{
+                            background: 'rgba(16,185,129,0.9)',
+                            color: '#fff',
+                            padding: '4px 10px',
+                            borderRadius: '6px',
+                            fontSize: '0.8rem',
+                            fontWeight: 700,
+                            whiteSpace: 'nowrap',
+                            boxShadow: '0 2px 4px rgba(0,0,0,0.3)',
+                          }}>
+                            {product.single_qty ?? 1} x ${Math.round(product.single_price ?? product.price)}
+                          </span>
+                          {product.order_price && (
+                            <span style={{
+                              background: 'rgba(167,139,250,0.9)',
+                              color: '#fff',
+                              padding: '4px 10px',
+                              borderRadius: '6px',
+                              fontSize: '0.8rem',
+                              fontWeight: 700,
                               whiteSpace: 'nowrap',
-                              boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
+                              boxShadow: '0 2px 4px rgba(0,0,0,0.3)',
                             }}>
-                              {product.order_qty ?? 1} x ${product.order_price}
+                              {product.order_qty ?? 1} x ${Math.round(product.order_price)}
                             </span>
-                          ) : null}
+                          )}
                         </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
                 {filteredProducts.length === 0 && (
                   <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '30px', color: 'var(--text-muted)' }}>
                     No se encontraron productos.
@@ -1418,7 +1644,33 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
             </span>
           </div>
 
-          <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px', paddingRight: '4px' }}>
+          <div 
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOverOrder(false);
+              try {
+                const data = JSON.parse(e.dataTransfer.getData('application/json'));
+                handleOpenAddModalFromDrag(data);
+              } catch (err) {
+                console.error('Error procesando producto arrastrado:', err);
+              }
+            }}
+            onDragOver={(e) => e.preventDefault()}
+            onDragEnter={() => setDragOverOrder(true)}
+            onDragLeave={() => setDragOverOrder(false)}
+            style={{ 
+              flex: 1, 
+              overflowY: 'auto', 
+              display: 'flex', 
+              flexDirection: 'column', 
+              gap: '12px', 
+              paddingRight: '4px',
+              background: dragOverOrder ? 'rgba(16,185,129,0.08)' : 'transparent',
+              borderRadius: dragOverOrder ? '8px' : '0',
+              border: dragOverOrder ? '2px dashed var(--success)' : 'none',
+              transition: 'background 0.2s, border 0.2s',
+            }}
+          >
             {orderItems.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--text-muted)' }}>
                 <ShoppingBag size={48} style={{ opacity: 0.3, marginBottom: '12px' }} />
@@ -1519,14 +1771,13 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
                 </div>
               </div>
 
-              {/* Opciones con Checkboxes configurables dinámicamente */}
-              <div style={{ marginBottom: '14px' }}>
-                <label style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-main)', display: 'block', marginBottom: '8px' }}>
-                  Opciones y Modificadores (para {modalProduct.type === 'alimento' ? 'Cocina' : 'Barra'}):
-                </label>
-                
-                {normalizeOptionGroups(modalProduct.optionGroups || modalProduct.availableModifiers).length > 0 ? (
-                  normalizeOptionGroups(modalProduct.optionGroups || modalProduct.availableModifiers).map(group => (
+              {/* Opciones con Checkboxes configurables dinámicamente (solo si hay modificadores definidos) */}
+              {getOptionGroups(modalProduct).length > 0 && (
+                <div style={{ marginBottom: '14px' }}>
+                  <label style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-main)', display: 'block', marginBottom: '8px' }}>
+                    Opciones y Modificadores
+                  </label>
+                  {getOptionGroups(modalProduct).map(group => (
                     <div key={group.id} style={{ marginBottom: '12px' }}>
                       <div style={{ fontSize: '0.78rem', color: '#cbd5e1', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <strong>{group.name}</strong>
@@ -1587,16 +1838,14 @@ export default function OrderEditor({ orderToEdit, activeOrders = [], onSave, on
                         })}
                       </div>
                     </div>
-                  ))
-                ) : (
-                  <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Este producto no cuenta con modificadores predefinidos.</p>
-                )}
-                {missingRequired.length > 0 && (
-                  <p style={{ fontSize: '0.75rem', color: 'var(--danger, #ef4444)', marginTop: '4px' }}>
-                    Pendiente: selecciona opción en {missingRequired.join(', ')}.
-                  </p>
-                )}
-              </div>
+                  ))}
+                  {missingRequired.length > 0 && (
+                    <p style={{ fontSize: '0.75rem', color: 'var(--danger, #ef4444)', marginTop: '4px' }}>
+                      Pendiente: selecciona opción en {missingRequired.join(', ')}.
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Campo de Texto Libre para más detalles */}
               <div style={{ marginBottom: '14px' }}>

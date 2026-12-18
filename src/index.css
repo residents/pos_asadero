@@ -149,7 +149,7 @@ h1, h2, h3 {
 
 .menu-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 @media (max-width: 1024px) { .menu-grid { grid-template-columns: repeat(2, 1fr); } }
-@media (max-width: 640px) { .menu-grid { grid-template-columns: 1fr; } }
+@media (max-width: 768px) { .menu-grid { grid-template-columns: 1fr; } }
 
 @keyframes alarmPulse {
   0%, 100% {

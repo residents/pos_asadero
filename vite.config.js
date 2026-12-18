@@ -4,11 +4,17 @@ import { VitePWA } from 'vite-plugin-pwa'
 
 // https://vite.dev/config/
 export default defineConfig({
+  server: {
+    host: '0.0.0.0',
+    port: 5173,
+    allowedHosts: ['cinteractivo-pc.local', 'cinteractivo-pc', '192.168.1.100', 'localhost'],
+  },
   plugins: [
     react(),
-    VitePWA({
+      VitePWA({
       registerType: 'autoUpdate',
       workbox: {
+        navigationPreload: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         runtimeCaching: [
           {
@@ -17,6 +23,14 @@ export default defineConfig({
             options: {
               cacheName: 'supabase-api',
               expiration: { maxEntries: 100, maxAgeSeconds: 60 * 60 * 24 },
+            },
+          },
+          {
+            urlPattern: /\/$/,
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'navigation-cache',
+              expiration: { maxEntries: 10, maxAgeSeconds: 60 * 60 * 24 },
             },
           },
         ],

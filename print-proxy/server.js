@@ -5,12 +5,76 @@ import { writeFileSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { createRequire } from 'module';
+import { networkInterfaces } from 'os';
 
 const require = createRequire(import.meta.url);
 
 const PRINTER_NAME = process.env.PRINTER_NAME || 'POS58';
 const WS_PORT = parseInt(process.env.PRINT_PROXY_PORT || '8080', 10);
 const HEALTH_PORT = parseInt(process.env.HEALTH_PORT || '8081', 10);
+const SUPABASE_URL = process.env.SUPABASE_URL || '';
+const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || '';
+const ADMIN_USER_ID = process.env.ADMIN_USER_ID || '';
+const RESTAURANT_ID = process.env.RESTAURANT_ID || 'default';
+const HEARTBEAT_INTERVAL_MS = parseInt(process.env.HEARTBEAT_INTERVAL_MS || '30000', 10);
+
+// Detectar IP local (no localhost, prefer IPv4)
+function getLocalIP() {
+  const nets = networkInterfaces();
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name] || []) {
+      if (net.family === 'IPv4' && !net.internal && net.address) {
+        return net.address;
+      }
+    }
+  }
+  return '0.0.0.0';
+}
+
+const LOCAL_IP = getLocalIP();
+
+// Registrar el print proxy en el servidor remoto (Supabase Edge Function)
+async function registerPrintProxy() {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !ADMIN_USER_ID) {
+    console.log('[PRINT-PROXY] Variables de Supabase no configuradas, omitiendo registro remoto');
+    return;
+  }
+
+  try {
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/print-proxy-config`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        local_ip: LOCAL_IP,
+        local_port: WS_PORT,
+        health_port: HEALTH_PORT,
+        printer_name: PRINTER_NAME,
+      }),
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      console.log(`[PRINT-PROXY] Registrado en servidor remoto: ${LOCAL_IP}:${WS_PORT}`, data);
+    } else {
+      console.error('[PRINT-PROXY] Error registrando print proxy:', res.status, await res.text());
+    }
+  } catch (err) {
+    console.error('[PRINT-PROXY] Excepción al registrar print proxy:', err.message);
+  }
+}
+
+// Heartbeat periódico para mantener last_seen actualizado
+let heartbeatTimer = null;
+function startHeartbeat() {
+  if (heartbeatTimer) clearInterval(heartbeatTimer);
+  heartbeatTimer = setInterval(() => {
+    registerPrintProxy();
+  }, HEARTBEAT_INTERVAL_MS);
+  console.log(`[PRINT-PROXY] Heartbeat iniciado cada ${HEARTBEAT_INTERVAL_MS}ms`);
+}
 
 // PowerShell script for raw printing via .NET winspool
 const RAW_PRINT_PS = `
@@ -474,8 +538,8 @@ async function handlePrint(msg) {
 }
 
 // WebSocket Server
-const wss = new WebSocketServer({ port: WS_PORT });
-console.log(`[PRINT-PROXY] WebSocket server en ws://localhost:${WS_PORT}`);
+const wss = new WebSocketServer({ port: WS_PORT, host: '0.0.0.0' });
+console.log(`[PRINT-PROXY] WebSocket server en ws://0.0.0.0:${WS_PORT}`);
 
 wss.on('connection', (ws) => {
   console.log('[PRINT-PROXY] Cliente conectado');
@@ -518,9 +582,13 @@ const healthServer = createServer((req, res) => {
   }
 });
 
-healthServer.listen(HEALTH_PORT, () => {
-  console.log(`[PRINT-PROXY] Health check en http://localhost:${HEALTH_PORT}/health`);
+healthServer.listen(HEALTH_PORT, '0.0.0.0', () => {
+  console.log(`[PRINT-PROXY] Health check en http://0.0.0.0:${HEALTH_PORT}/health`);
 });
+
+// Registrar print proxy en servidor remoto y iniciar heartbeat
+registerPrintProxy();
+startHeartbeat();
 
 // Verificar impresora al inicio
 const psCheck = spawn('powershell', ['-Command', `Get-Printer -Name "${PRINTER_NAME}"`], { stdio: 'pipe' });

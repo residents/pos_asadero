@@ -28,6 +28,32 @@ export function normalizeOptionGroups(options) {
     }));
   }
 
+  // Formato plano de modificadores (availableModifiers): agrupar por `group`
+  if (options.every(o => o && typeof o === 'object' && o.label && !o.choices)) {
+    const byGroup = new Map();
+    for (const m of options) {
+      if (!byGroup.has(m.group)) {
+        byGroup.set(m.group, {
+          id: m.group || `grp-${Math.random().toString(36).slice(2, 8)}`,
+          name: m.group || 'Opciones',
+          type: m.groupType === 'single' ? 'single' : 'multiple',
+          required: false,
+          choices: [],
+        });
+      }
+      byGroup.get(m.group).choices.push({
+        id: m.id,
+        label: m.label,
+        default: !!m.defaultSelected,
+        priceType: m.priceType || 'none',
+        priceExtra: Number(m.priceExtra) || 0,
+        single_priceExtra: m.single_priceExtra != null ? Number(m.single_priceExtra) : (Number(m.priceExtra) || 0),
+        order_priceExtra: m.order_priceExtra != null ? Number(m.order_priceExtra) : (Number(m.priceExtra) || 0)
+      });
+    }
+    return [...byGroup.values()];
+  }
+
   // Formato legado: array plano de strings -> un grupo múltiple
   return [{
     id: 'legacy',
@@ -44,6 +70,47 @@ export function normalizeOptionGroups(options) {
       order_priceExtra: 0
     }))
   }];
+}
+
+// Normaliza un producto crudo (con `options`) al shape usado por la UI:
+// optionGroups (grupos con choices) y availableModifiers (choices planos).
+export function normalizeProduct(p) {
+  if (!p) return p;
+  const groups = (Array.isArray(p.optionGroups) && p.optionGroups.length > 0)
+    ? p.optionGroups
+    : normalizeOptionGroups(p.options);
+  return {
+    id: p.id,
+    name: p.name,
+    category: p.category_id,
+    price: Number(p.single_price) > 0 ? Number(p.single_price) : Number(p.order_price || 0),
+    single_price: Number(p.single_price || 0),
+    order_price: Number(p.order_price || 0),
+    single_qty: p.single_qty,
+    order_qty: p.order_qty,
+    unit: p.unit,
+    doneness: p.doneness,
+    type: p.type === 'drink' ? 'bebida' : 'alimento',
+    description: p.description,
+    image: p.image_url,
+    short_description: p.short_description || null,
+    display_order: Number(p.display_order) || 0,
+    isPopular: p.is_popular,
+    optionGroups: groups,
+    availableModifiers: groups.flatMap(g =>
+      g.choices.map(c => ({
+        id: c.id,
+        label: c.label,
+        defaultSelected: c.default,
+        group: g.id,
+        groupType: g.type,
+        priceType: c.priceType,
+        priceExtra: c.priceExtra,
+        single_priceExtra: c.single_priceExtra,
+        order_priceExtra: c.order_priceExtra
+      }))
+    )
+  };
 }
 
 // Aplana una selección (estructurada o string[]) a string[] de labels
@@ -114,38 +181,7 @@ export async function getProducts() {
   }
 
   // Normalizar campos para compatibilidad con vistas existentes
-  return (data || []).map(p => ({
-    id: p.id,
-    name: p.name,
-    category: p.category_id,
-    price: Number(p.single_price) > 0 ? Number(p.single_price) : Number(p.order_price || 0),
-    single_price: Number(p.single_price || 0),
-    order_price: Number(p.order_price || 0),
-    single_qty: p.single_qty,
-    order_qty: p.order_qty,
-    unit: p.unit,
-    doneness: p.doneness,
-    type: p.type === 'drink' ? 'bebida' : 'alimento',
-    description: p.description,
-    image: p.image_url,
-    short_description: p.short_description || null,
-    display_order: Number(p.display_order) || 0,
-    isPopular: p.is_popular,
-    optionGroups: normalizeOptionGroups(p.options),
-    availableModifiers: normalizeOptionGroups(p.options).flatMap(g =>
-      g.choices.map(c => ({ 
-        id: c.id, 
-        label: c.label, 
-        defaultSelected: c.default, 
-        group: g.id, 
-        groupType: g.type, 
-        priceType: c.priceType, 
-        priceExtra: c.priceExtra,
-        single_priceExtra: c.single_priceExtra,
-        order_priceExtra: c.order_priceExtra
-      }))
-    )
-  }));
+  return (data || []).map(p => normalizeProduct(p));
 }
 
 export async function createProduct(productData) {
@@ -437,7 +473,7 @@ export async function getOrders() {
     id: o.id,
     orderNumber: o.order_number,
     table: o.tables?.name || 'Mesa',
-    client: o.clients?.full_name || 'Cliente Anónimo',
+    client: o.clients?.full_name || 'Anónimo',
     clientPhone: o.clients?.phone || '',
     waiterName: o.users?.full_name || 'Staff',
     status: o.status,
@@ -537,7 +573,7 @@ export async function getOrder(id) {
     id: data.id,
     orderNumber: data.order_number,
     table: data.tables?.name || 'Mesa',
-    client: data.clients?.full_name || 'Cliente Anónimo',
+    client: data.clients?.full_name || 'Anónimo',
     clientPhone: data.clients?.phone || '',
     waiterName: data.users?.full_name || 'Staff',
     status: data.status,
@@ -635,7 +671,7 @@ export async function saveOrder(order) {
 
   // Resolver client_id por id o por nombre
   let clientId = order.clientId || null;
-  if (!clientId && order.client && order.client !== 'Cliente Anónimo') {
+  if (!clientId && order.client && order.client !== 'Anónimo') {
     const { data: c } = await supabase
       .schema('asadero').from('clients').select('id').eq('full_name', order.client).maybeSingle();
     clientId = c?.id ?? null;
@@ -768,17 +804,14 @@ export async function payOrder(id, { tip = 0, paymentMethod = 'cash', amountRece
   await setTableStatus(tableName, 'available');
 }
 
-// Cancela la orden (requiere PIN validado en UI) y libera la mesa
-export async function cancelOrder(id, { reason, by, tableName = null }) {
-  const payload = {
-    status: 'cancelado',
-    cancel_reason: reason || null,
-    canceled_by: by || null,
-    canceled_at: new Date().toISOString(),
-  };
-  const { error } = await supabase.schema('asadero').from('orders').update(payload).eq('id', id);
-  if (error) throw error;
-  await setTableStatus(tableName, 'available');
+// Cancela la orden (requiere PIN validado en servidor por la Edge Function cancel-order)
+export async function cancelOrder(id, { reason, by, tableName = null, pin }) {
+  const { data, error } = await supabase.functions.invoke('cancel-order', {
+    body: { id, reason: reason || null, by: by || null, tableName: tableName || null, pin },
+  });
+  if (error) throw new Error(error.message || 'Error al cancelar la orden.');
+  if (data?.error) throw new Error(data.error);
+  if (!data?.success) throw new Error('No se pudo cancelar la orden.');
 }
 
 // Elimina un ítem de la orden y recalcula totales

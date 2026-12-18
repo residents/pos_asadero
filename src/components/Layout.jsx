@@ -1,13 +1,25 @@
-import { useState } from 'react';
-import { Outlet, Navigate, useNavigate } from 'react-router-dom';
+import { useState, useEffect } from 'react';
+import { Outlet, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { LogOut, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import FloatingStationPanel from './FloatingStationPanel';
+import SyncStatus from './SyncStatus';
+import PrintStatus from './PrintStatus';
+import SWUpdateNotifier from './SWUpdateNotifier';
+
+const COLLAPSE_ROUTES = ['/mesero', '/barra', '/cocina'];
 
 export default function Layout({ allowedRoles }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
-  const [sidebarVisible, setSidebarVisible] = useState(true);
+  const location = useLocation();
+  const [sidebarVisible, setSidebarVisible] = useState(() => !COLLAPSE_ROUTES.includes(location.pathname));
+
+  useEffect(() => {
+    if (COLLAPSE_ROUTES.includes(location.pathname)) {
+      setSidebarVisible(false);
+    }
+  }, [location.pathname]);
 
   if (!user) {
     return <Navigate to="/login" replace />;
@@ -84,6 +96,9 @@ export default function Layout({ allowedRoles }) {
         <Outlet />
       </main>
       <FloatingStationPanel role={role} />
+      <SyncStatus />
+      <PrintStatus />
+      <SWUpdateNotifier />
     </div>
   );
 }

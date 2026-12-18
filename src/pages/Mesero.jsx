@@ -1,5 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
-import { getOrders, saveOrder, setTableStatus, getOrder } from '../services/restaurantService';
+import { getOrders, saveOrder, setTableStatus, getOrder, cancelOrder, getNextOrderNumber } from '../services/restaurantService';
+import { getOrdersOffline, saveOrderOffline, setTableStatusOffline } from '../services/offlineService';
+import { queueOrder, queueOrderItem, queueDelete } from '../db/syncQueue';
 import OrderEditor from '../components/OrderEditor';
 import OrderHistory from '../components/OrderHistory';
 import TicketModal from '../components/TicketModal';
@@ -7,10 +9,9 @@ import CancelOrderModal from '../components/CancelOrderModal';
 import QuickChargeModal from '../components/QuickChargeModal';
 import OrderConfirmationModal from '../components/OrderConfirmationModal';
 import PrintOptionsModal from '../components/PrintOptionsModal';
-import { Plus, User, Clock, Utensils, CheckCircle, CreditCard, History, ChevronDown, Printer, Trash2, Pencil, DollarSign } from 'lucide-react';
+import { Plus, User, Clock, Utensils, CheckCircle, CreditCard, History, Printer, Trash2, Pencil, DollarSign } from 'lucide-react';
 
 function OrderCard({ order, onEdit, onCancel, onCharge, onPrint, hasPreparation }) {
-  const [expanded, setExpanded] = useState(false);
   const totalOrder = order.items.reduce((sum, item) => sum + (item.product.price * (item.quantity || 1)), 0);
 
   return (
@@ -22,36 +23,35 @@ function OrderCard({ order, onEdit, onCancel, onCharge, onPrint, hasPreparation 
       overflow: 'hidden',
       background: 'var(--surface)'
     }}>
-      {/* Header - siempre visible */}
+      {/* Fila superior: nombre cliente, status, total, acciones */}
       <div 
         style={{ 
           display: 'flex', 
           justifyContent: 'space-between', 
           alignItems: 'center',
           padding: '12px 16px',
-          cursor: 'pointer',
           background: 'rgba(255,255,255,0.02)',
-          transition: 'background 0.15s'
+          borderBottom: '1px solid var(--border)'
         }}
-        onClick={() => setExpanded(!expanded)}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1, minWidth: 0 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: 1, minWidth: 0 }}>
           <div style={{ 
             fontSize: '1.1rem', 
             fontWeight: 700, 
             color: 'var(--primary)',
-            whiteSpace: 'nowrap'
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis'
           }}>
-            {order.table}
+            {order.client || 'Anónimo'}
           </div>
-          <span className={`badge ${order.status === 'finalizado' ? 'badge-success' : order.status === 'en_proceso' ? 'badge-primary' : 'badge-warning'}`} style={{ fontSize: '0.7rem' }}>
-            {(order.status || 'pendiente').replace('_', ' ')}
-          </span>
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            cliente: {order.client || 'Anónimo'}
-          </div>
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.7rem', whiteSpace: 'nowrap' }}>
-            mesero: {order.waiterName || 'Staff'}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+            <span className={`badge ${order.status === 'finalizado' ? 'badge-success' : order.status === 'en_proceso' ? 'badge-primary' : 'badge-warning'}`} style={{ fontSize: '0.7rem', padding: '2px 8px' }}>
+              {(order.status || 'pendiente').replace('_', ' ')}
+            </span>
+            <span style={{ whiteSpace: 'nowrap' }}>
+              mesero: {order.waiterName || 'Staff'}
+            </span>
           </div>
         </div>
         <div style={{ 
@@ -59,7 +59,9 @@ function OrderCard({ order, onEdit, onCancel, onCharge, onPrint, hasPreparation 
           fontWeight: 700, 
           color: 'var(--success)',
           whiteSpace: 'nowrap',
-          marginRight: '12px'
+          marginRight: '12px',
+          minWidth: '70px',
+          textAlign: 'right'
         }}>
           ${totalOrder.toFixed(2)}
         </div>
@@ -88,104 +90,92 @@ function OrderCard({ order, onEdit, onCancel, onCharge, onPrint, hasPreparation 
           >
             <Printer size={14} />
           </button>
-          <ChevronDown size={18} style={{ 
-            color: 'var(--text-muted)',
-            transition: 'transform 0.2s',
-            transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)'
-          }} />
         </div>
       </div>
 
-      {/* Contenido expandible - items y acciones */}
-      <div style={{ 
-        maxHeight: expanded ? '500px' : '0',
-        overflow: 'hidden',
-        transition: 'max-height 0.3s ease-out, padding 0.2s ease',
-        padding: expanded ? '0 16px 16px' : '0 16px'
-      }}>
-        {expanded && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' }}>
-            {/* Lista de items */}
-            <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              {order.items.map(item => (
-                <li 
-                  key={item.id} 
-                  style={{ 
-                    display: 'flex', 
-                    flexDirection: 'column',
-                    gap: '2px',
-                    padding: '8px 12px',
-                    background: 'rgba(255,255,255,0.02)',
-                    borderRadius: '6px',
-                    border: '1px solid var(--border)',
-                    fontSize: '0.85rem'
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                    <span style={{ fontWeight: 600, flex: 1 }}>
-                      <strong>{item.quantity || 1}x</strong> {item.product.name}
-                    </span>
-                    <span style={{ 
-                      fontSize: '0.8rem', 
-                      color: 'var(--text-muted)',
-                      whiteSpace: 'nowrap',
-                      marginLeft: '12px'
-                    }}>
-                      ${(item.product.price * (item.quantity || 1)).toFixed(2)}
-                    </span>
-                  </div>
-                  {item.selectedModifiers && item.selectedModifiers.length > 0 && (
-                    <div style={{ 
-                      fontSize: '0.75rem', 
-                      color: 'var(--primary)',
-                      paddingLeft: '16px',
-                      borderLeft: '2px solid var(--primary)',
-                      marginTop: '2px'
-                    }}>
-                      + {item.selectedModifiers.join(', ')}
-                    </div>
-                  )}
-                  {item.notes && (
-                    <div style={{ 
-                      fontSize: '0.75rem', 
-                      color: '#f59e0b',
-                      fontStyle: 'italic',
-                      paddingLeft: '16px',
-                      borderLeft: '2px solid #f59e0b',
-                      marginTop: '2px'
-                    }}>
-                      Detalle: {item.notes}
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-
-            {/* Pie: recuento de productos a la izquierda, Cancelar a la derecha */}
-            <div style={{ 
-              display: 'flex', 
-              justifyContent: 'space-between', 
-              alignItems: 'center',
-              marginTop: '10px',
-              paddingTop: '10px',
-              borderTop: '1px solid var(--border)',
-              gap: '12px'
-            }}>
-              <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
-                {order.items.length} producto{order.items.length !== 1 ? 's' : ''}
-              </span>
-              <button 
-                className="btn btn-danger" 
-                style={{ padding: '6px 10px', fontSize: '0.75rem', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '6px' }} 
-                onClick={(e) => { e.stopPropagation(); onCancel(order); }} 
-                disabled={hasPreparation} 
-                title={hasPreparation ? 'No se puede cancelar una orden en preparación o finalizada' : 'Cancelar orden'}
-              >
-                <Trash2 size={14} /> Cancelar
-              </button>
-            </div>
+      {/* Botones de acciones y lista de items - siempre visible */}
+      <div style={{ padding: '12px 16px 16px' }}>
+        <div style={{ 
+          display: 'flex', 
+          justifyContent: 'space-between', 
+          alignItems: 'center',
+          marginBottom: '12px',
+          gap: '12px',
+          flexWrap: 'wrap'
+        }}>
+          <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+            {order.items.length} producto{order.items.length !== 1 ? 's' : ''}
+          </span>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button 
+              className="btn btn-danger" 
+              style={{ padding: '6px 10px', fontSize: '0.75rem', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '6px' }} 
+              onClick={(e) => { e.stopPropagation(); onCancel(order); }} 
+              disabled={hasPreparation} 
+              title={hasPreparation ? 'No se puede cancelar una orden en preparación o finalizada' : 'Cancelar orden'}
+            >
+              <Trash2 size={14} /> Cancelar
+            </button>
           </div>
-        )}
+        </div>
+
+        {/* Lista de items */}
+        <div style={{ marginTop: '12px' }}>
+          <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            {order.items.map(item => (
+              <li 
+                key={item.id} 
+                style={{ 
+                  display: 'flex', 
+                  flexDirection: 'column',
+                  gap: '2px',
+                  padding: '8px 12px',
+                  background: 'rgba(255,255,255,0.02)',
+                  borderRadius: '6px',
+                  border: '1px solid var(--border)',
+                  fontSize: '0.85rem'
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                  <span style={{ fontWeight: 600, flex: 1 }}>
+                    <strong>{item.quantity || 1}x</strong> {item.product.name}
+                  </span>
+                  <span style={{ 
+                    fontSize: '0.8rem', 
+                    color: 'var(--text-muted)',
+                    whiteSpace: 'nowrap',
+                    marginLeft: '12px'
+                  }}>
+                    ${(item.product.price * (item.quantity || 1)).toFixed(2)}
+                  </span>
+                </div>
+                {item.selectedModifiers && item.selectedModifiers.length > 0 && (
+                  <div style={{ 
+                    fontSize: '0.75rem', 
+                    color: 'var(--primary)',
+                    paddingLeft: '16px',
+                    borderLeft: '2px solid var(--primary)',
+                    marginTop: '2px'
+                  }}>
+                    + {item.selectedModifiers.join(', ')}
+                  </div>
+                )}
+                {item.notes && (
+                  <div style={{ 
+                    fontSize: '0.75rem', 
+                    color: '#f59e0b',
+                    fontStyle: 'italic',
+                    paddingLeft: '16px',
+                    borderLeft: '2px solid #f59e0b',
+                    marginTop: '2px'
+                  }}>
+                    Detalle: {item.notes}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
       </div>
     </div>
   );
@@ -206,7 +196,7 @@ export default function Mesero() {
 
   const loadOrders = async () => {
     try {
-      const data = await getOrders();
+      const data = await getOrdersOffline();
       setOrders(data);
       setHistory(data);
     } catch (err) {
@@ -250,8 +240,16 @@ export default function Mesero() {
     console.log('[Mesero] handleConfirmed called, confirmingOrder:', confirmingOrder);
     if (!confirmingOrder) return;
     try {
-      await saveOrder(confirmingOrder);
-      await setTableStatus(confirmingOrder.table, 'occupied');
+      const saved = await saveOrderOffline(confirmingOrder);
+      // Encolar orden y detalles para sincronización
+      await queueOrder(saved);
+      for (const item of confirmingOrder.items || []) {
+        await queueOrderItem({
+          ...item,
+          order_id: saved.id,
+        });
+      }
+      await setTableStatusOffline(confirmingOrder.table, 'occupied');
     } catch (err) {
       console.error('Error al guardar orden:', err);
       alert('No se pudo guardar la orden.');
@@ -309,7 +307,6 @@ export default function Mesero() {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '10px' }}>
           <div>
             <h1>Módulo Meseros</h1>
-            <p style={{ color: 'var(--text-muted)' }}>Gestión de órdenes activas y servicio</p>
           </div>
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
             <input

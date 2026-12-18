@@ -24,11 +24,68 @@ const formatQty = (qty) => {
   return Number.isInteger(n) ? String(n) : String(parseFloat(n.toFixed(3)));
 };
 
-const qtyLabel = (qty, unit) => {
-  const q = formatQty(qty);
-  const u = String(unit || '').trim();
-  return [q, u].filter(Boolean).join(' ');
+const unitPlural = (unit) => {
+  const u = String(unit || '').trim().toLowerCase();
+  const plurals = {
+    litro: 'Litros',
+    litros: 'Litros',
+    pieza: 'Piezas',
+    piezas: 'Piezas',
+    gramo: 'Gramos',
+    gramos: 'Gramos',
+    unidad: 'Unidades',
+    unidades: 'Unidades',
+    kg: 'kg',
+    kgm: 'kg',
+  };
+  if (plurals[u]) return plurals[u];
+  return u.charAt(0).toUpperCase() + u.slice(1) + 's';
 };
+
+const unitSingular = (unit) => {
+  const u = String(unit || '').trim().toLowerCase();
+  const singulars = {
+    litros: 'Litro',
+    litro: 'Litro',
+    piezas: 'Pieza',
+    pieza: 'Pieza',
+    gramos: 'Gramo',
+    gramo: 'Gramo',
+    kg: 'kg',
+  };
+  if (singulars[u]) return singulars[u];
+  return u.charAt(0).toUpperCase() + u.slice(1);
+};
+
+const formatQtyWithUnit = (qty, unit) => {
+  const n = Number(qty);
+  if (!Number.isFinite(n)) return '';
+  const u = String(unit || '').trim().toLowerCase();
+
+  // Gramos → kilogramos
+  if (u === 'gramo' || u === 'gramos') {
+    if (n === 1000) return '1 kg';
+    if (n === 500) return '1/2 kg';
+    const kg = n / 1000;
+    if (Number.isFinite(kg) && kg > 0 && n % 500 === 0) {
+      const kgInt = Number.isInteger(kg) ? kg : parseFloat(kg.toFixed(3));
+      return kgInt === 1 ? '1 kg' : `${kgInt} kg`;
+    }
+    const q = formatQty(n);
+    return `${q} ${n > 1 ? unitPlural(unit) : unitSingular(unit)}`;
+  }
+
+  // Litro 0.5 → 1/2
+  if ((u === 'litro' || u === 'litros') && n === 0.5) {
+    return `1/2 ${unitSingular(unit)}`;
+  }
+
+  const q = formatQty(n);
+  const formattedUnit = n > 1 ? unitPlural(unit) : unitSingular(unit);
+  return [q, formattedUnit].filter(Boolean).join(' ');
+};
+
+const qtyLabel = (qty, unit) => formatQtyWithUnit(qty, unit);
 
 const byName = (a, b) => String(a?.name || '').localeCompare(String(b?.name || ''), 'es');
 

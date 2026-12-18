@@ -371,6 +371,118 @@ export default function AdminMenu() {
     return acc;
   }, {});
 
+  const renderProductRow = (item) => (
+    <tr
+      key={item.id}
+      onDragOver={(e) => handleDragOverRow(e, item)}
+      onDragLeave={() => { if (dragOverId === item.id) setDragOverId(null); }}
+      onDrop={(e) => { e.preventDefault(); handleDropOnRow(item); }}
+      style={{
+        borderBottom: '1px solid var(--border)',
+        opacity: draggingId === item.id ? 0.45 : 1,
+        background: dragOverId === item.id && draggingId !== item.id ? 'rgba(139,92,246,0.12)' : undefined,
+        boxShadow: dragOverId === item.id && draggingId !== item.id ? 'inset 0 2px 0 var(--primary)' : undefined,
+      }}
+    >
+      <td style={{ padding: '12px 6px 12px 14px', width: '36px' }}>
+        <span
+          draggable={canDrag}
+          onDragStart={(e) => handleDragStart(e, item)}
+          onDragEnd={handleDragEnd}
+          onClick={(e) => e.stopPropagation()}
+          title={canDrag ? 'Arrastrar para reordenar' : 'Limpia la búsqueda para reordenar'}
+          aria-label={`Arrastrar para reordenar ${item.name}`}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            cursor: canDrag ? (draggingId === item.id ? 'grabbing' : 'grab') : 'not-allowed',
+            color: 'var(--text-muted)',
+            opacity: canDrag ? 1 : 0.35,
+            touchAction: 'none',
+            userSelect: 'none',
+          }}
+        >
+          <GripVertical size={16} />
+        </span>
+      </td>
+      <td style={{ padding: '12px 16px 12px 4px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          {item.image && (
+            <img
+              src={item.image}
+              alt={item.name}
+              style={{ width: '38px', height: '38px', borderRadius: '6px', objectFit: 'cover' }}
+            />
+          )}
+          <div style={{ cursor: 'pointer' }} onClick={() => setModalProduct(item)} title="Editar producto">
+            <strong style={{ fontSize: '0.9rem', color: '#fff' }}>{item.name}</strong>
+            {item.description && (
+              <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--text-muted)', maxWidth: '280px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {item.description}
+              </p>
+            )}
+          </div>
+        </div>
+      </td>
+      <td style={{ padding: '12px 16px', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+        <div>{item.doneness || 'N/A'}</div>
+        <small>{item.unit}</small>
+      </td>
+      <td style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--success)' }}>
+        <PriceCell price={item.single_price || item.price} qty={item.single_qty} unit={item.unit} />
+      </td>
+      <td style={{ padding: '12px 16px', fontWeight: 500, color: '#a78bfa' }}>
+        {item.order_price ? <PriceCell price={item.order_price} qty={item.order_qty} unit={item.unit} /> : '-'}
+      </td>
+      <td style={{ padding: '12px 16px' }}>
+        <span className={`badge ${item.is_active === false ? 'badge-danger' : 'badge-success'}`}>
+          {item.is_active === false ? 'Inactivo' : 'Activo'}
+        </span>
+      </td>
+      <td style={{ padding: '12px 16px', textAlign: 'right' }}>
+        <button
+          className="btn btn-outline"
+          style={{ padding: '4px 10px', fontSize: '0.75rem', marginRight: '6px' }}
+          onClick={() => handleToggleStatus(item.id, item.is_active !== false)}
+        >
+          {item.is_active === false ? 'Activar' : 'Desactivar'}
+        </button>
+        <button className="btn btn-outline" style={{ padding: '4px 8px', fontSize: '0.75rem' }} onClick={() => setModalProduct(item)}>
+          Editar
+        </button>
+        <button
+          className="btn btn-outline"
+          style={{ padding: '4px 8px', fontSize: '0.75rem', color: '#ef4444', borderColor: '#ef4444' }}
+          onClick={() => handleDeleteProduct(item.id, item.name)}
+        >
+          <Trash2 size={14} />
+        </button>
+      </td>
+    </tr>
+  );
+
+  const renderCategorySection = (catId, customLabel = null) => {
+    const label = customLabel || categoryName(catId);
+    const itemsInCat = grouped[catId] || [];
+    return (
+      <Fragment key={catId}>
+        <tr
+          onClick={() => toggleCategory(catId)}
+          style={{ background: 'rgba(255,255,255,0.04)', cursor: 'pointer', borderBottom: '1px solid var(--border)' }}
+        >
+          <td colSpan="7" style={{ padding: '10px 16px', fontWeight: 600, color: '#fff' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              {expanded[catId] ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              {label}
+              <span className="badge badge-primary" style={{ fontSize: '0.7rem' }}>{itemsInCat.length}</span>
+            </span>
+          </td>
+        </tr>
+        {expanded[catId] && itemsInCat.map(renderProductRow)}
+      </Fragment>
+    );
+  };
+
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '10px' }}>
@@ -470,117 +582,18 @@ export default function AdminMenu() {
                   Cargando catálogo desde Supabase...
                 </td>
               </tr>
-            ) : Object.keys(grouped).map(catId => (
-              <Fragment key={catId}>
-                <tr
-                  onClick={() => toggleCategory(catId)}
-                  style={{ background: 'rgba(255,255,255,0.04)', cursor: 'pointer', borderBottom: '1px solid var(--border)' }}
-                >
-                  <td colSpan="7" style={{ padding: '10px 16px', fontWeight: 600, color: '#fff' }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      {expanded[catId] ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                      {categoryName(catId === 'sin-categoria' ? null : catId)}
-                      <span className="badge badge-primary" style={{ fontSize: '0.7rem' }}>{grouped[catId].length}</span>
-                    </span>
-                  </td>
-                </tr>
-                {expanded[catId] && grouped[catId].map(item => (
-                  <tr
-                    key={item.id}
-                    onDragOver={(e) => handleDragOverRow(e, item)}
-                    onDragLeave={() => { if (dragOverId === item.id) setDragOverId(null); }}
-                    onDrop={(e) => { e.preventDefault(); handleDropOnRow(item); }}
-                    style={{
-                      borderBottom: '1px solid var(--border)',
-                      opacity: draggingId === item.id ? 0.45 : 1,
-                      background: dragOverId === item.id && draggingId !== item.id ? 'rgba(139,92,246,0.12)' : undefined,
-                      boxShadow: dragOverId === item.id && draggingId !== item.id ? 'inset 0 2px 0 var(--primary)' : undefined,
-                    }}
-                  >
-                    <td style={{ padding: '12px 6px 12px 14px', width: '36px' }}>
-                      <span
-                        draggable={canDrag}
-                        onDragStart={(e) => handleDragStart(e, item)}
-                        onDragEnd={handleDragEnd}
-                        onClick={(e) => e.stopPropagation()}
-                        title={canDrag ? 'Arrastrar para reordenar' : 'Limpia la búsqueda para reordenar'}
-                        aria-label={`Arrastrar para reordenar ${item.name}`}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          cursor: canDrag ? (draggingId === item.id ? 'grabbing' : 'grab') : 'not-allowed',
-                          color: 'var(--text-muted)',
-                          opacity: canDrag ? 1 : 0.35,
-                          touchAction: 'none',
-                          userSelect: 'none',
-                        }}
-                      >
-                        <GripVertical size={16} />
-                      </span>
-                    </td>
-                    <td style={{ padding: '12px 16px 12px 4px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        {item.image && (
-                          <img
-                            src={item.image}
-                            alt={item.name}
-                            style={{ width: '38px', height: '38px', borderRadius: '6px', objectFit: 'cover' }}
-                          />
-                        )}
-                        <div style={{ cursor: 'pointer' }} onClick={() => setModalProduct(item)} title="Editar producto">
-                          <strong style={{ fontSize: '0.9rem', color: '#fff' }}>{item.name}</strong>
-                          {item.description && (
-                            <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--text-muted)', maxWidth: '280px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {item.description}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    </td>
-                    <td style={{ padding: '12px 16px', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                      <div>{item.doneness || 'N/A'}</div>
-                      <small>{item.unit}</small>
-                    </td>
-                    <td style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--success)' }}>
-                      <PriceCell price={item.single_price || item.price} qty={item.single_qty} unit={item.unit} />
-                    </td>
-                    <td style={{ padding: '12px 16px', fontWeight: 500, color: '#a78bfa' }}>
-                      {item.order_price ? <PriceCell price={item.order_price} qty={item.order_qty} unit={item.unit} /> : '-'}
-                    </td>
-                    <td style={{ padding: '12px 16px' }}>
-                      <span className={`badge ${item.is_active === false ? 'badge-danger' : 'badge-success'}`}>
-                        {item.is_active === false ? 'Inactivo' : 'Activo'}
-                      </span>
-                    </td>
-                    <td style={{ padding: '12px 16px', textAlign: 'right' }}>
-                      <button
-                        className="btn btn-outline"
-                        style={{ padding: '4px 10px', fontSize: '0.75rem', marginRight: '6px' }}
-                        onClick={() => handleToggleStatus(item.id, item.is_active !== false)}
-                      >
-                        {item.is_active === false ? 'Activar' : 'Desactivar'}
-                      </button>
-                      <button className="btn btn-outline" style={{ padding: '4px 8px', fontSize: '0.75rem' }} onClick={() => setModalProduct(item)}>
-                        Editar
-                      </button>
-                      <button
-                        className="btn btn-outline"
-                        style={{ padding: '4px 8px', fontSize: '0.75rem', color: '#ef4444', borderColor: '#ef4444' }}
-                        onClick={() => handleDeleteProduct(item.id, item.name)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
+            ) : (
+              <>
+                {categories.map(cat => renderCategorySection(cat.id))}
+                {Object.keys(grouped).some(catId => !categories.some(c => String(c.id) === catId)) && renderCategorySection('sin-categoria', 'Sin categoría')}
+                {!filteredItems.length && (
+                  <tr>
+                    <td colSpan="7" style={{ padding: '30px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                      No se encontraron productos coincidentes.
                     </td>
                   </tr>
-                ))}
-              </Fragment>
-            ))}
-            {!isLoading && filteredItems.length === 0 && (
-              <tr>
-                <td colSpan="7" style={{ padding: '30px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                  No se encontraron productos coincidentes.
-                </td>
-              </tr>
+                )}
+              </>
             )}
           </tbody>
         </table>

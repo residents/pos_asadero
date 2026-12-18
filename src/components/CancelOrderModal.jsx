@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { X, AlertTriangle } from 'lucide-react';
 import { cancelOrder } from '../services/restaurantService';
+import { cancelOrderOffline } from '../services/offlineService';
 import { useAuth } from '../context/AuthContext';
 
 export default function CancelOrderModal({ order, onClose, onCancelled }) {
@@ -24,11 +25,23 @@ export default function CancelOrderModal({ order, onClose, onCancelled }) {
     }
     setSaving(true);
     try {
-      await cancelOrder(order.id, {
-        reason: reason.trim(),
-        by: user?.name || 'Desconocido',
-        tableName: order.table,
-      });
+      // Intentar cancelar en Supabase primero
+      try {
+        await cancelOrder(order.id, {
+          reason: reason.trim(),
+          by: user?.name || 'Desconocido',
+          tableName: order.table,
+          pin,
+        });
+      } catch (supabaseErr) {
+        // Si falla (sin internet), usar modo offline
+        await cancelOrderOffline(order.id, {
+          reason: reason.trim(),
+          by: user?.name || 'Desconocido',
+          tableName: order.table,
+          pin,
+        });
+      }
       onCancelled();
     } catch (err) {
       console.error(err);
